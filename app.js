@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -461,25 +461,37 @@ function printWeek() {
 /* ---------- Heute ---------- */
 function renderToday() {
   const el = $('#v-heute'); const td = todayIso();
-  let day = td, lessons = lessonsOfDay(td), label = 'Heute';
-  if (!lessons.length) { for (const d of schoolDaysFrom(iso(addDays(new Date(), 1)))) { const ls = lessonsOfDay(d); if (ls.length) { day = d; lessons = ls; label = 'Nächster Schultag'; break; } } }
+  // Standard: heute, sonst der nächste Schultag. Mit ‹ › oder den Tagesknöpfen lässt sich jeder Schultag ansehen.
+  let first = td; if (!lessonsOfDay(td).length) { for (const d of schoolDaysFrom(iso(addDays(new Date(), 1)))) { if (lessonsOfDay(d).length) { first = d; break; } } }
+  const day = ui.day || first, lessons = lessonsOfDay(day), isToday = day === td;
+  const label = isToday ? 'Heute' : day === first ? 'Nächster Schultag' : 'Tagesansicht';
   const hol = holidayOn(td); const dd = parse(day);
-  const dueTodos = all('todo').filter(t => !t.done && (t.star || (t.due && t.due <= day))).sort((a, b) => (a.due || '9').localeCompare(b.due || '9')).slice(0, 12);
-  const nextDays = [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()];
-  const files = all('file').filter(f => !f.distributed && (!f.lessonId || nextDays.includes((R.get(f.lessonId) || {}).date) || ((R.get(f.lessonId) || {}).date || '') < td));
-  const exams = []; let n = 0; for (const d of schoolDaysFrom(td)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div>' +
+  const dueTodos = all('todo').filter(t => !t.done && (isToday || day === first ? (t.star || (t.due && t.due <= day)) : t.due === day)).sort((a, b) => (a.due || '9').localeCompare(b.due || '9')).slice(0, 12);
+  const nextDays = isToday || day === first ? [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()] : [day];
+  const files = all('file').filter(f => { if (f.distributed) return false; const ld = (lessonFromId(f.lessonId) || R.get(f.lessonId) || {}).date || ''; return (isToday || day === first) ? (!f.lessonId || nextDays.includes(ld) || ld < td) : ld === day; });
+  const exams = []; let n = 0; for (const d of schoolDaysFrom(day)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
+  const prevD = (() => { const it = schoolDaysFrom(iso(addDays(dd, -1)), -1); const v = it.next().value; return v && v >= td ? v : (day > td ? td : null); })();
+  const nextD = schoolDaysFrom(iso(addDays(dd, 1))).next().value;
+  const chips = []; for (const d of schoolDaysFrom(td)) { if (chips.length >= 10) break; chips.push(d); }
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol && isToday ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div>' +
+    '<div class="row"><button class="btn ghost" id="dPrev"' + (prevD ? '' : ' disabled') + ' aria-label="Vorheriger Schultag">‹</button><button class="btn ghost" id="dToday"' + (day === first ? ' disabled' : '') + '>Heute</button><button class="btn ghost" id="dNext"' + (nextD ? '' : ' disabled') + ' aria-label="Nächster Schultag">›</button><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div></div>' +
+    '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + '</button>'; }).join('') + '</div>' +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
     (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || '<p class="empty">Nichts Dringendes.</p>') +
-    '<div class="addline"><input class="t" id="hTodo" placeholder="To-do für heute …"><button class="btn" id="hTodoAdd">+</button></div></div>' +
+    '<div class="addline"><input class="t" id="hTodo" placeholder="' + (isToday ? 'To-do für heute …' : 'To-do für ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ' …') + '"><button class="btn" id="hTodoAdd">+</button></div></div>' +
     '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>').join('') || '<p class="empty">Alles verteilt.</p>') + '</div></div></div>';
   el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => { selected = r.dataset.goto; weekStart = monday(parse(r.dataset.goto.slice(2, 12))); go('woche'); });
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(render); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(render); }); });
   const ha = () => { const v = $('#hTodo').value.trim(); if (!v) return; put({ id: uid(), type: 'todo', title: v, done: false, due: day }).then(render); };
+  const setDay = d => { ui.day = d === first ? null : d; renderToday(); $('#main').scrollTop = 0; };
+  if (prevD) $('#dPrev').onclick = () => setDay(prevD);
+  if (nextD) $('#dNext').onclick = () => setDay(nextD);
+  $('#dToday').onclick = () => setDay(first);
+  el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => setDay(b.dataset.day));
   $('#hTodoAdd').onclick = ha; $('#hTodo').onkeydown = e => { if (e.key === 'Enter') ha(); };
 }
 
@@ -711,7 +723,7 @@ async function init() {
   if (!S) { S = defaultSettings(); await tx('records', 'readwrite', s => s.put(S)); R.set('settings', S); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
   // Navigation
-  document.querySelectorAll('#nav button[data-v]').forEach(b => b.onclick = () => go(b.dataset.v));
+  document.querySelectorAll('#nav button[data-v]').forEach(b => b.onclick = () => { if (b.dataset.v === 'heute') ui.day = null; go(b.dataset.v); });
   $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   $('#wkPrev').onclick = () => shiftWeek(-1); $('#wkNext').onclick = () => shiftWeek(1);
   $('#wkToday').onclick = () => { weekStart = monday(new Date()); selected = null; renderWeek(); };
