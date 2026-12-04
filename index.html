@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Unterricht">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f7f6f2">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Travel Log · Unterricht</title>
+<script>try{const t=localStorage.getItem('tl-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<nav id="nav">
+  <div class="brand">Travel Log · Unterricht<b id="brandYear">Schuljahr</b></div>
+  <div class="brandline"></div>
+  <button data-v="heute"><span class="ic">☀︎</span><span class="lbl2">Heute</span></button>
+  <button data-v="woche"><span class="ic">▦</span><span class="lbl2">Woche</span></button>
+  <button data-v="todo"><span class="ic">✓</span><span class="lbl2">To-dos</span><span class="badge" id="bTodo"></span></button>
+  <button data-v="dateien"><span class="ic">⎘</span><span class="lbl2">Dateien</span><span class="badge" id="bFiles"></span></button>
+  <button data-v="tools"><span class="ic">✎</span><span class="lbl2">Tools</span></button>
+  <div class="spacer"></div>
+  <button id="themeBtn"><span class="ic">◐</span><span class="lbl2">Dunkelmodus</span></button>
+  <button data-v="sync"><span class="ic">⇅</span><span class="lbl2">Abgleichen</span></button>
+  <button data-v="settings"><span class="ic">⚙︎</span><span class="lbl2">Einstellungen</span></button>
+  <div class="syncinfo" id="syncInfo"></div>
+</nav>
+
+<main id="main">
+  <section class="view" id="v-heute"></section>
+
+  <section class="view" id="v-woche">
+    <div class="head">
+      <div><span class="eyebrow" id="wkEyebrow"></span><h1 id="wkTitle"></h1></div>
+      <div class="row">
+        <button class="btn ghost" id="wkPrev" aria-label="Vorige Woche">‹</button>
+        <button class="btn ghost" id="wkToday">Heute</button>
+        <button class="btn ghost" id="wkNext" aria-label="Nächste Woche">›</button>
+        <button class="btn" id="wkPrint">Drucken / PDF</button>
+      </div>
+    </div>
+    <div class="weekwrap">
+      <div class="grid" id="grid"></div>
+      <aside id="detail"></aside>
+    </div>
+  </section>
+
+  <section class="view" id="v-todo"></section>
+  <section class="view" id="v-dateien"></section>
+  <section class="view" id="v-tools"></section>
+  <section class="view" id="v-sync"></section>
+  <section class="view" id="v-settings"></section>
+</main>
+
+<div id="toolframe" hidden>
+  <div class="bar">
+    <button class="btn ghost" id="tfBack">‹ Zurück</button>
+    <b id="tfTitle"></b>
+    <button class="btn ghost" id="tfNew">In neuem Fenster</button>
+  </div>
+  <iframe id="tfFrame" title="Tool"></iframe>
+</div>
+
+<dialog id="dlg"></dialog>
+<div id="toast" hidden></div>
+<div id="printarea"></div>
+<input type="file" id="filePick" multiple accept="application/pdf,image/*" hidden>
+<input type="file" id="toolPick" multiple accept=".html,.htm,text/html" hidden>
+<input type="file" id="syncPick" accept=".json,application/json" hidden>
+
+<script src="app.js"></script>
+</body>
+</html>
