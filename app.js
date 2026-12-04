@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.3.2';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -111,7 +111,7 @@ function nextLessonOf(l, dir = 1) {
     const ps = dir > 0 ? S.periods.map((_, i) => i) : S.periods.map((_, i) => i).reverse();
     for (const p of ps) {
       if (d === l.date && (dir > 0 ? p <= l.p : p >= l.p)) continue;
-      const x = lessonAt(d, p); if (x && x.cls === l.cls && x.subj === l.subj) return x;
+      const x = lessonAt(d, p); if (x && x.cls === l.cls && x.subj === l.subj && x.status !== 'verlegt' && x.status !== 'ausgefallen') return x;
     }
   }
   return null;
@@ -120,6 +120,15 @@ function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLe
 const todosOfLesson = id => all('todo').filter(t => t.lessonId === id);
 const filesOfLesson = id => all('file').filter(f => f.lessonId === id);
 function upcomingLessonsOf(clsId, n = 12) { const out = []; for (const d of schoolDaysFrom(todayIso())) { for (const l of lessonsOfDay(d)) if (!clsId || l.cls === clsId) out.push(l); if (out.length >= n) break; } return out.slice(0, n); }
+const shortLabel = id => { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id || ''); return m ? fmtDay(m[1]) + ', ' + (+m[2] + 1) + '.' : ''; };
+function lessonStamp(l) {
+  if (l.exam) return l.exam;
+  if (l.status === 'ausgefallen') return 'Entfällt';
+  if (l.status === 'verlegt') { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(l.movedTo || ''); return m ? '→ ' + DAYS[(parse(m[1]).getDay() + 6) % 7] + ' ' + (+m[2] + 1) + '.' : 'verlegt'; }
+  if (l.movedFrom) return 'verlegt';
+  if (l.sub) return 'Vertr.';
+  return '';
+}
 const lessonLabel = l => fmtDay(l.date) + ', ' + (l.p + 1) + '. Std · ' + cls(l.cls).name + ' ' + l.subj;
 
 /* ---------- Zustand & Navigation ---------- */
@@ -255,9 +264,9 @@ function renderWeek() {
       if (!l) { h += '<button class="cell free" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
       const nt = todosOfLesson(l.id).filter(t => !t.done).length, nf = filesOfLesson(l.id).length;
       h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '">' +
-        '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
+        '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam || l.sub ? '<span class="stamp">' + esc(l.exam || 'Vertr.') + '</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '<span class="topic ph">Thema eintragen …</span>') +
-        '<span class="meta">' + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + '</span></button>';
+        '<span class="meta">' + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + '</span></button>';
     });
   });
   $('#grid').innerHTML = h;
@@ -278,6 +287,8 @@ function renderDetail(l) {
   const tools = l.sub ? [] : all('tool').filter(t => (t.classes || []).includes(l.cls));
   el.innerHTML = '<span class="step">' + fmtDay(l.date) + ' · ' + (l.p + 1) + '. Stunde · ' + esc(p[0]) + '–' + esc(p[1]) + '</span>' +
     '<div class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + '</div>' + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') +
+    (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(shortLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
+    (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(shortLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
     '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd">+</button></div>' +
@@ -285,9 +296,10 @@ function renderDetail(l) {
     '<button class="btn ghost small" id="dFileAdd" style="margin-top:6px">+ Datei</button>' +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
     (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>')) +
-    '<label class="f">Status</label><div class="seg" id="dStatus">' + ['geplant', 'gehalten', 'ausgefallen'].map(s => '<button data-s="' + s + '"' + ((l.status || 'geplant') === s ? ' aria-pressed="true"' : '') + '>' + s + '</button>').join('') + '</div>' +
-    '<div class="actions">' + (l.sub ? '<button class="btn ghost" id="dSubEdit">Vertretung bearbeiten</button><button class="btn danger" id="dSubDel">Vertretung entfernen</button>' : '') + (nxt && !l.sub ? '<button class="btn ghost" id="dMove">→ In nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '') +
-    '<button class="btn ghost" id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : 'Test / Klassenarbeit markieren') + '</button>' +
+    (l.status === 'verlegt' ? '' : '<label class="f">Status</label><div class="seg" id="dStatus">' + [['geplant', 'geplant'], ['gehalten', 'gehalten'], ['ausgefallen', 'entfällt']].map(([s, n]) => '<button data-s="' + s + '"' + ((l.status || 'geplant') === s ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div>') +
+    '<div class="actions">' + (l.sub ? '<button class="btn ghost" id="dSubEdit">Vertretung bearbeiten</button><button class="btn danger" id="dSubDel">Vertretung entfernen</button>' : '') + (l.status === 'verlegt' ? '<button class="btn ghost" id="dGoMoved">Zur neuen Stunde</button><button class="btn danger" id="dUnmove">Verlegung zurücknehmen</button>' : l.movedFrom ? '<button class="btn danger" id="dUnmove">Verlegung zurücknehmen</button>' : '<button class="btn ghost" id="dRelocate">⇄ Stunde verlegen …</button>') +
+    (nxt && !l.sub && l.status !== 'verlegt' ? '<button class="btn ghost" id="dMove">→ Inhalt in nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '') +
+    (l.status === 'verlegt' ? '' : '<button class="btn ghost" id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : 'Test / Klassenarbeit markieren') + '</button>') +
     tools.map(t => '<button class="btn ghost" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>';
   const save = async (fn) => { const rec = ensureLesson(l); fn(rec); await put(rec); };
   const ti = $('#dTopic');
@@ -300,17 +312,59 @@ function renderDetail(l) {
   $('#dFileAdd').onclick = () => pickFiles({ cls: l.cls, lessonId: l.id, lesson: l });
   el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => save(r => r.status = b.dataset.s).then(renderWeek));
   if ($('#dMove')) $('#dMove').onclick = () => moveToNext(l, nxt);
-  $('#dExam').onclick = () => {
+  if ($('#dExam')) $('#dExam').onclick = () => {
     if (l.exam) return save(r => r.exam = '').then(renderWeek);
     dialog('<h2>Test markieren</h2><label class="f">Art</label><select class="t" name="k"><option>Short Test</option><option>Klassenarbeit</option><option>Vokabeltest</option><option>GFS</option><option>Präsentation</option></select>',
       f => { save(r => r.exam = f.k.value).then(renderWeek); }, 'Markieren');
   };
   el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openTool(R.get(b.dataset.tool)));
+  if ($('#dRelocate')) $('#dRelocate').onclick = () => relocate(l);
+  if ($('#dUnmove')) $('#dUnmove').onclick = () => unmove(l.movedFrom ? R.get(l.id) : R.get(l.movedTo));
+  if ($('#dGoMoved')) $('#dGoMoved').onclick = () => { selected = l.movedTo; weekStart = monday(parse(l.movedTo.slice(2, 12))); renderWeek(); };
   if (l.sub) {
     $('#dSubEdit').onclick = () => editSub(l.date, l.p, R.get(l.id));
     $('#dSubDel').onclick = async () => { const rec = R.get(l.id); const lt = todosOfLesson(l.id); await del(rec); selected = null; renderWeek(); toast('Vertretung entfernt', async () => { rec.deleted = false; await put(rec); selected = rec.id; renderWeek(); }); };
   }
 }
+/* Stunde verlegen: auf einen freien Platz an einem anderen Tag / in einer anderen Stunde */
+function relocate(l) {
+  dialog('<h2>Stunde verlegen</h2><span class="step">' + esc(cls(l.cls).name + ' ' + l.subj) + ' · bisher ' + esc(shortLabel(l.id)) + ' Stunde</span>' +
+    '<label class="f">Neuer Tag</label><input class="t" type="date" name="d" id="rlD" value="' + esc(l.date) + '">' +
+    '<label class="f">Neue Stunde</label><select class="t" name="p" id="rlP"></select><p class="note" id="rlNote" style="border:0;padding:0"></p>' +
+    '<p class="note">Thema, To-dos und Dateien wandern mit. Am alten Platz bleibt ein Hinweis stehen.</p>',
+    f => {
+      const d = f.d.value; if (!d || f.p.selectedIndex < 0 || f.p.selectedOptions[0].disabled) return false;
+      doRelocate(l, d, +f.p.value);
+    }, 'Verlegen');
+  const fill = () => {
+    const d = $('#rlD').value; const wd = d ? (parse(d).getDay() + 6) % 7 : 0; const hol = d && holidayOn(d);
+    $('#rlNote').textContent = !d ? '' : wd > 4 ? 'Das ist ein Wochenende.' : hol ? 'An diesem Tag ist ' + hol.name + '.' : '';
+    let firstFree = null;
+    $('#rlP').innerHTML = S.periods.map((pp, i) => { const x = d ? lessonAt(d, i) : null; const own = x && x.id === l.id; const busy = !d || wd > 4 || hol || (x && !own); if (!busy && firstFree === null && !own) firstFree = i;
+      return '<option value="' + i + '"' + (busy || own ? ' disabled' : '') + '>' + (i + 1) + '. Stunde (' + esc(pp[0]) + ')' + (own ? ' – bisher' : x ? ' – belegt: ' + esc(cls(x.cls).name + ' ' + x.subj) : '') + '</option>'; }).join('');
+    if (firstFree !== null) $('#rlP').value = firstFree; else $('#rlP').selectedIndex = -1;
+  };
+  $('#rlD').onchange = fill; fill();
+}
+async function doRelocate(l, d, p) {
+  const src = ensureLesson(l); const tid = lessonId(d, p);
+  const dst = { id: tid, type: 'lesson', date: d, p, cls: src.cls, subj: src.subj, topic: src.topic, exam: src.exam || '', sub: !!src.sub, forWhom: src.forWhom || '', status: 'geplant', movedFrom: src.id, deleted: false };
+  await put(dst);
+  for (const t of todosOfLesson(src.id)) { t.lessonId = tid; if (!t.done) t.due = d; await put(t); }
+  for (const f of filesOfLesson(src.id)) { f.lessonId = tid; await put(f); }
+  src.status = 'verlegt'; src.movedTo = tid; src.exam = ''; await put(src);
+  selected = tid; weekStart = monday(parse(d)); renderWeek(); renderBadges();
+  toast('Verlegt auf ' + shortLabel(tid) + ' Stunde', () => unmove(R.get(tid)));
+}
+async function unmove(dst) {
+  if (!dst || !dst.movedFrom) return; const src = R.get(dst.movedFrom);
+  for (const t of todosOfLesson(dst.id)) { t.lessonId = dst.movedFrom; if (!t.done && src) t.due = src.date; await put(t); }
+  for (const f of filesOfLesson(dst.id)) { f.lessonId = dst.movedFrom; await put(f); }
+  if (src) { src.status = 'geplant'; delete src.movedTo; src.topic = dst.topic; src.exam = dst.exam; await put(src); }
+  await del(dst);
+  selected = src ? src.id : null; if (src) weekStart = monday(parse(src.date)); renderWeek(); toast('Verlegung zurückgenommen');
+}
+
 /* Vertretungsstunde in einer freien Stunde */
 function editSub(dIso, p, rec) {
   const isNew = !rec;
@@ -357,7 +411,7 @@ function printWeek() {
       const hol = holidayOn(d); if (hol) { h += '<div class="pr-c hol">' + (r === 0 ? esc(hol.name) : '') + '</div>'; return; }
       const l = lessonAt(d, r); if (!l) { h += '<div class="pr-c"></div>'; return; }
       const td = todosOfLesson(l.id);
-      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · fällt aus' : '') + '</div>' + esc(l.topic) +
+      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · entfällt' : '') + (l.status === 'verlegt' ? ' · verlegt → ' + esc(shortLabel(l.movedTo)) : '') + (l.movedFrom ? ' · verlegt' : '') + '</div>' + esc(l.topic) +
         (td.length ? '<ul>' + td.map(t => '<li>' + (t.done ? '☑ ' : '☐ ') + esc(t.title) + '</li>').join('') + '</ul>' : '') + '</div>';
     });
   });
@@ -378,9 +432,9 @@ function renderToday() {
   const nextDays = [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()];
   const files = all('file').filter(f => !f.distributed && (!f.lessonId || nextDays.includes((R.get(f.lessonId) || {}).date) || ((R.get(f.lessonId) || {}).date || '') < td));
   const exams = []; let n = 0; for (const d of schoolDaysFrom(td)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.length + ' Stunden</span></div>' +
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').length + ' Stunden</span></div>' +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
-    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (l.sub ? '<span class="stamp">Vertretung</span> ' : '') + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
+    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || '<p class="empty">Nichts Dringendes.</p>') +
     '<div class="addline"><input class="t" id="hTodo" placeholder="To-do für heute …"><button class="btn" id="hTodoAdd">+</button></div></div>' +
@@ -462,11 +516,17 @@ function renderTools() {
   const el = $('#v-tools'); const tools = all('tool').sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Werkzeugkoffer</span><h1>Tools</h1></div><button class="btn" id="tAdd">+ Tool hinzufügen</button></div>' +
     '<div class="tiles">' + tools.map(t => '<div class="tile" role="button" tabindex="0" data-t="' + esc(t.id) + '"><button class="ed" data-ted="' + esc(t.id) + '" aria-label="bearbeiten">✎</button><span class="tt">' + esc(t.name) + '</span><span class="td">' + esc(t.desc || '') + '</span><span class="tg">' + ((t.classes || []).map(c => esc(cls(c).name)).join(' · ') || 'alle') + '</span></div>').join('') +
-    '<button class="tile add" id="tAdd2">+ Tool hinzufügen<br><small>HTML-Datei auswählen</small></button></div>' +
+    '<button class="tile add" id="tAdd2">+ Tool hinzufügen<br><small>HTML-Datei auswählen oder hierher ziehen</small></button></div>' +
+    '<div class="drop" id="tDrop" style="margin-top:14px">HTML-Dateien aus dem Finder hierher ziehen (mehrere auf einmal möglich)</div>' +
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
   $('#tAdd').onclick = $('#tAdd2').onclick = () => { $('#toolPick').value = ''; $('#toolPick').click(); };
   el.querySelectorAll('[data-t]').forEach(t => { t.onclick = e => { if (e.target.closest('[data-ted]')) return; openTool(R.get(t.dataset.t)); }; t.onkeydown = e => { if (e.key === 'Enter') t.click(); }; });
   el.querySelectorAll('[data-ted]').forEach(b => b.onclick = () => editTool(R.get(b.dataset.ted)));
+  const drop = $('#tDrop');
+  el.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  el.ondragleave = e => { if (!el.contains(e.relatedTarget)) drop.classList.remove('over'); };
+  el.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) addTools(e.dataTransfer.files); };
+  drop.onclick = () => { $('#toolPick').value = ''; $('#toolPick').click(); };
 }
 async function addTools(list) {
   let n = 0;

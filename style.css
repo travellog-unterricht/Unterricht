@@ -99,7 +99,7 @@ label.f{display:block;font-family:var(--f-mono);font-size:.7rem;font-weight:700;
 .les .meta{margin-top:auto;font-size:11px;font-family:var(--f-mono);color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
 .les .meta .todo{color:var(--shield);font-weight:700}
 .les.sel{box-shadow:0 0 0 2px var(--c);background:var(--sel)}
-.les.st-ausgefallen{opacity:.5}.les.st-ausgefallen .topic{text-decoration:line-through}
+.les.st-ausgefallen,.les.st-verlegt{opacity:.5;border-style:dashed;border-left-style:solid}.les.st-ausgefallen .topic,.les.st-verlegt .topic{text-decoration:line-through}
 .les.st-gehalten .cls::after{content:"✓";color:var(--good);margin-left:2px}
 #detail{width:320px;flex:none;border:1.5px solid var(--ink);border-radius:var(--r);padding:14px;background:var(--surface);position:sticky;top:0;max-height:calc(100vh - 40px);overflow:auto}
 #detail .clsbig{font-family:var(--f-mono);font-weight:700;font-size:21px;color:var(--c)}
