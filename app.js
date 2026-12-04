@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.4.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -22,7 +22,6 @@ function defaultSettings() {
       { id: '10ad', name: '10ad', color: '#26406b', size: 18 }
     ],
     periods: [['7:45', '8:30'], ['8:35', '9:20'], ['9:40', '10:25'], ['10:30', '11:10'], ['11:10', '11:55'], ['12:10', '12:55'], ['13:00', '13:35']],
-    pauseAfter: [2, 4], // Pause nach der 2. und 5. Stunde (Index 1 und 4 -> vor Index 2 und 5)
     slots: {
       '0-0': ['10a', 'KL'], '0-1': ['10a', 'WBS'], '0-3': ['7b', 'E'], '0-4': ['7b', 'E'],
       '1-1': ['7b', 'E'], '1-2': ['10a', 'E'], '1-3': ['8c', 'E'], '1-4': ['8c', 'E'], '1-5': ['10ad', 'Rel'], '1-6': ['10ad', 'Rel'],
@@ -104,14 +103,27 @@ function lessonAt(dIso, p) {
   return { id: lessonId(dIso, p), type: 'lesson', date: dIso, p, cls: slot[0], subj: slot[1], topic: '', status: 'geplant', exam: '', virtual: true };
 }
 function ensureLesson(l) { let rec = R.get(l.id); if (!rec || rec.deleted) { rec = { id: l.id, type: 'lesson', date: l.date, p: l.p, cls: l.cls, subj: l.subj, topic: '', status: 'geplant', exam: '' }; } return rec; }
-function lessonsOfDay(dIso) { if (holidayOn(dIso)) return []; const out = []; S.periods.forEach((_, p) => { const l = lessonAt(dIso, p); if (l) out.push(l); }); return out; }
+/* Doppelstunden: aufeinanderfolgende Stunden mit gleicher Klasse und gleichem Fach bilden eine Einheit */
+const joins = (a, b) => !!(a && b && a.cls === b.cls && a.subj === b.subj && (a.status === 'verlegt') === (b.status === 'verlegt'));
+function unitAt(dIso, p) {
+  if (!lessonAt(dIso, p)) return null;
+  let st = p; while (st > 0 && joins(lessonAt(dIso, st - 1), lessonAt(dIso, st))) st--;
+  let en = st; while (en + 1 < S.periods.length && joins(lessonAt(dIso, en), lessonAt(dIso, en + 1))) en++;
+  return { ...lessonAt(dIso, st), len: en - st + 1 };
+}
+const unitIds = l => Array.from({ length: l.len || 1 }, (_, i) => lessonId(l.date, l.p + i));
+const perLabel = l => (l.len > 1 ? (l.p + 1) + '.–' + (l.p + l.len) + '.' : (l.p + 1) + '.');
+const timeLabel = l => S.periods[l.p][0] + '–' + S.periods[l.p + (l.len || 1) - 1][1];
+const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
+const pauseBefore = r => r > 0 && toMin(S.periods[r][0]) - toMin(S.periods[r - 1][1]) >= 10; // Pause ab 10 Minuten Abstand
+function lessonsOfDay(dIso) { if (holidayOn(dIso)) return []; const out = []; S.periods.forEach((_, p) => { const u = unitAt(dIso, p); if (u && u.p === p) out.push(u); }); return out; }
 function* schoolDaysFrom(dIso, dir = 1, max = 400) { let d = parse(dIso); for (let i = 0; i < max; i++) { const wd = (d.getDay() + 6) % 7; const s = iso(d); if (wd < 5 && !holidayOn(s)) yield s; d = addDays(d, dir); } }
 function nextLessonOf(l, dir = 1) {
   for (const d of schoolDaysFrom(l.date, dir)) {
-    const ps = dir > 0 ? S.periods.map((_, i) => i) : S.periods.map((_, i) => i).reverse();
-    for (const p of ps) {
-      if (d === l.date && (dir > 0 ? p <= l.p : p >= l.p)) continue;
-      const x = lessonAt(d, p); if (x && x.cls === l.cls && x.subj === l.subj && x.status !== 'verlegt' && x.status !== 'ausgefallen') return x;
+    let ls = lessonsOfDay(d); if (dir < 0) ls = ls.reverse();
+    for (const x of ls) {
+      if (d === l.date && (dir > 0 ? x.p <= l.p : x.p >= l.p)) continue;
+      if (x.cls === l.cls && x.subj === l.subj && x.status !== 'verlegt' && x.status !== 'ausgefallen') return x;
     }
   }
   return null;
@@ -120,6 +132,7 @@ function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLe
 const todosOfLesson = id => all('todo').filter(t => t.lessonId === id);
 const filesOfLesson = id => all('file').filter(f => f.lessonId === id);
 function upcomingLessonsOf(clsId, n = 12) { const out = []; for (const d of schoolDaysFrom(todayIso())) { for (const l of lessonsOfDay(d)) if (!clsId || l.cls === clsId) out.push(l); if (out.length >= n) break; } return out.slice(0, n); }
+const unitLabel = id => { const u = lessonFromId(id); return u ? fmtDay(u.date) + ', ' + perLabel(u) : shortLabel(id); };
 const shortLabel = id => { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id || ''); return m ? fmtDay(m[1]) + ', ' + (+m[2] + 1) + '.' : ''; };
 function lessonStamp(l) {
   if (l.exam) return l.exam;
@@ -129,7 +142,7 @@ function lessonStamp(l) {
   if (l.sub) return 'Vertr.';
   return '';
 }
-const lessonLabel = l => fmtDay(l.date) + ', ' + (l.p + 1) + '. Std · ' + cls(l.cls).name + ' ' + l.subj;
+const lessonLabel = l => fmtDay(l.date) + ', ' + perLabel(l) + ' Std · ' + cls(l.cls).name + ' ' + l.subj;
 
 /* ---------- Zustand & Navigation ---------- */
 let view = 'woche', weekStart = monday(new Date()), selected = null;
@@ -253,47 +266,54 @@ function renderWeek() {
   const we = addDays(ws, 4);
   $('#wkEyebrow').textContent = 'KW ' + isoWeek(ws) + ' · Schuljahr ' + S.yearLabel;
   $('#wkTitle').textContent = ws.getDate() + '.' + (ws.getMonth() !== we.getMonth() ? ' ' + MONTHS[ws.getMonth()] : '') + ' – ' + we.getDate() + '. ' + MONTHS[we.getMonth()] + (ws.getFullYear() !== we.getFullYear() ? ' ' + we.getFullYear() : '');
-  let h = '<div></div>' + days.map((d, i) => '<div class="gh' + (d === td ? ' today' : '') + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small></div>').join('');
+  let h = days.map((d, i) => '<div class="gh' + (d === td ? ' today' : '') + '" style="grid-row:1;grid-column:' + (i + 2) + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small></div>').join('');
+  let row = 2; const rowOf = [];
   S.periods.forEach((p, r) => {
-    if (S.pauseAfter.includes(r)) h += '<div class="pz">PAUSE</div>' + '<div></div>'.repeat(5);
-    h += '<div class="time"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '<br>' + esc(p[1]) + '</div>';
-    days.forEach(d => {
-      const hol = holidayOn(d);
-      if (hol) { h += '<div class="cell hol">' + (r === 0 || r === 3 ? esc(hol.name) : '') + '</div>'; return; }
-      const l = lessonAt(d, r);
-      if (!l) { h += '<button class="cell free" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
+    if (pauseBefore(r)) { h += '<div class="pz" style="grid-row:' + row + ';grid-column:1">PAUSE</div>'; row++; }
+    rowOf[r] = row++;
+    h += '<div class="time" style="grid-row:' + rowOf[r] + ';grid-column:1"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '<br>' + esc(p[1]) + '</div>';
+  });
+  const last = S.periods.length - 1;
+  days.forEach((d, c) => {
+    const col = 'grid-column:' + (c + 2) + ';';
+    const hol = holidayOn(d);
+    if (hol) { h += '<div class="cell hol" style="' + col + 'grid-row:' + rowOf[0] + '/' + (rowOf[last] + 1) + '">' + esc(hol.name) + '</div>'; return; }
+    S.periods.forEach((_, r) => {
+      const l = unitAt(d, r);
+      if (!l) { h += '<button class="cell free" style="' + col + 'grid-row:' + rowOf[r] + '" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
+      if (l.p !== r) return;
       const nt = todosOfLesson(l.id).filter(t => !t.done).length, nf = filesOfLesson(l.id).length;
-      h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '">' +
+      h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (l.len > 1 ? ' dbl' : '') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="' + col + 'grid-row:' + rowOf[r] + '/' + (rowOf[r + l.len - 1] + 1) + ';--c:' + esc(color(l.cls)) + '">' +
         '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam || l.sub ? '<span class="stamp">' + esc(l.exam || 'Vertr.') + '</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '<span class="topic ph">Thema eintragen …</span>') +
-        '<span class="meta">' + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + '</span></button>';
+        '<span class="meta">' + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.len > 1 ? '<span>Doppelstunde</span>' : '') + '</span></button>';
     });
   });
   $('#grid').innerHTML = h;
   const selL = selected ? lessonFromId(selected) : null;
   if (selL && days.includes(selL.date)) renderDetail(selL); else { const first = defaultSelection(days); first ? (selected = first.id, renderDetail(first), $('#grid').querySelector('[data-l="' + first.id + '"]')?.classList.add('sel')) : ($('#detail').innerHTML = '<p class="empty">Diese Woche ist kein Unterricht.</p>'); }
 }
-function lessonFromId(id) { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id); return m ? lessonAt(m[1], +m[2]) : null; }
+function lessonFromId(id) { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id || ''); return m ? unitAt(m[1], +m[2]) : null; }
 function defaultSelection(days) {
   const now = new Date(), td = todayIso();
   const cur = S.periods.findIndex(p => { const [h, m] = p[1].split(':').map(Number); return now.getHours() * 60 + now.getMinutes() <= h * 60 + m; });
-  for (const d of days) { if (d < td) continue; for (let p = d === td ? Math.max(cur, 0) : 0; p < S.periods.length; p++) { if (holidayOn(d)) break; const l = lessonAt(d, p); if (l) return l; } }
+  for (const d of days) { if (d < td) continue; for (let p = d === td ? Math.max(cur, 0) : 0; p < S.periods.length; p++) { if (holidayOn(d)) break; const l = unitAt(d, p); if (l) return l; } }
   for (const d of days) for (const l of lessonsOfDay(d)) return l;
   return null;
 }
 function renderDetail(l) {
   const el = $('#detail'); el.style.setProperty('--c', color(l.cls));
-  const p = S.periods[l.p], todos = todosOfLesson(l.id), files = filesOfLesson(l.id), last = lastWithTopic(l), nxt = nextLessonOf(l);
+  const todos = todosOfLesson(l.id), files = filesOfLesson(l.id), last = lastWithTopic(l), nxt = nextLessonOf(l);
   const tools = l.sub ? [] : all('tool').filter(t => (t.classes || []).includes(l.cls));
-  el.innerHTML = '<span class="step">' + fmtDay(l.date) + ' · ' + (l.p + 1) + '. Stunde · ' + esc(p[0]) + '–' + esc(p[1]) + '</span>' +
+  el.innerHTML = '<span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Stunde · ' + esc(timeLabel(l)) + (l.len > 1 ? ' · Doppelstunde' : '') + '</span>' +
     '<div class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + '</div>' + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') +
-    (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(shortLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
-    (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(shortLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
+    (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(unitLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
+    (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(unitLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
     '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd">+</button></div>' +
     '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
-    '<button class="btn ghost small" id="dFileAdd" style="margin-top:6px">+ Datei</button>' +
+    pickLabel('btn ghost small', '+ Datei', 'lfile', ' style="margin-top:6px;display:inline-block"') +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
     (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>')) +
     (l.status === 'verlegt' ? '' : '<label class="f">Status</label><div class="seg" id="dStatus">' + [['geplant', 'geplant'], ['gehalten', 'gehalten'], ['ausgefallen', 'entfällt']].map(([s, n]) => '<button data-s="' + s + '"' + ((l.status || 'geplant') === s ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div>') +
@@ -309,7 +329,7 @@ function renderDetail(l) {
   $('#dTodoAdd').onclick = addT; $('#dTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  $('#dFileAdd').onclick = () => pickFiles({ cls: l.cls, lessonId: l.id, lesson: l });
+  bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }) });
   el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => save(r => r.status = b.dataset.s).then(renderWeek));
   if ($('#dMove')) $('#dMove').onclick = () => moveToNext(l, nxt);
   if ($('#dExam')) $('#dExam').onclick = () => {
@@ -322,13 +342,13 @@ function renderDetail(l) {
   if ($('#dUnmove')) $('#dUnmove').onclick = () => unmove(l.movedFrom ? R.get(l.id) : R.get(l.movedTo));
   if ($('#dGoMoved')) $('#dGoMoved').onclick = () => { selected = l.movedTo; weekStart = monday(parse(l.movedTo.slice(2, 12))); renderWeek(); };
   if (l.sub) {
-    $('#dSubEdit').onclick = () => editSub(l.date, l.p, R.get(l.id));
-    $('#dSubDel').onclick = async () => { const rec = R.get(l.id); const lt = todosOfLesson(l.id); await del(rec); selected = null; renderWeek(); toast('Vertretung entfernt', async () => { rec.deleted = false; await put(rec); selected = rec.id; renderWeek(); }); };
+    $('#dSubEdit').onclick = () => editSub(l.date, l.p, R.get(l.id), l.len);
+    $('#dSubDel').onclick = async () => { const recs = unitIds(l).map(id => R.get(id)).filter(Boolean); for (const r of recs) await del(r); selected = null; renderWeek(); toast('Vertretung entfernt', async () => { for (const r of recs) { r.deleted = false; await put(r); } selected = l.id; renderWeek(); }); };
   }
 }
 /* Stunde verlegen: auf einen freien Platz an einem anderen Tag / in einer anderen Stunde */
 function relocate(l) {
-  dialog('<h2>Stunde verlegen</h2><span class="step">' + esc(cls(l.cls).name + ' ' + l.subj) + ' · bisher ' + esc(shortLabel(l.id)) + ' Stunde</span>' +
+  dialog('<h2>' + (l.len > 1 ? 'Doppelstunde' : 'Stunde') + ' verlegen</h2><span class="step">' + esc(cls(l.cls).name + ' ' + l.subj) + ' · bisher ' + esc(fmtDay(l.date) + ', ' + perLabel(l)) + ' Stunde</span>' +
     '<label class="f">Neuer Tag</label><input class="t" type="date" name="d" id="rlD" value="' + esc(l.date) + '">' +
     '<label class="f">Neue Stunde</label><select class="t" name="p" id="rlP"></select><p class="note" id="rlNote" style="border:0;padding:0"></p>' +
     '<p class="note">Thema, To-dos und Dateien wandern mit. Am alten Platz bleibt ein Hinweis stehen.</p>',
@@ -340,33 +360,46 @@ function relocate(l) {
     const d = $('#rlD').value; const wd = d ? (parse(d).getDay() + 6) % 7 : 0; const hol = d && holidayOn(d);
     $('#rlNote').textContent = !d ? '' : wd > 4 ? 'Das ist ein Wochenende.' : hol ? 'An diesem Tag ist ' + hol.name + '.' : '';
     let firstFree = null;
-    $('#rlP').innerHTML = S.periods.map((pp, i) => { const x = d ? lessonAt(d, i) : null; const own = x && x.id === l.id; const busy = !d || wd > 4 || hol || (x && !own); if (!busy && firstFree === null && !own) firstFree = i;
-      return '<option value="' + i + '"' + (busy || own ? ' disabled' : '') + '>' + (i + 1) + '. Stunde (' + esc(pp[0]) + ')' + (own ? ' – bisher' : x ? ' – belegt: ' + esc(cls(x.cls).name + ' ' + x.subj) : '') + '</option>'; }).join('');
+    const n = l.len || 1, ownIds = unitIds(l);
+    $('#rlP').innerHTML = S.periods.map((pp, i) => {
+      if (i + n > S.periods.length) return '';
+      let busyBy = null, own = d === l.date && i === l.p;
+      for (let k = 0; k < n; k++) { const x = d ? lessonAt(d, i + k) : null; if (x && !ownIds.includes(x.id)) { busyBy = x; break; } }
+      const busy = !d || wd > 4 || hol || busyBy; if (!busy && !own && firstFree === null) firstFree = i;
+      return '<option value="' + i + '"' + (busy || own ? ' disabled' : '') + '>' + (n > 1 ? (i + 1) + '.–' + (i + n) + '. Stunde' : (i + 1) + '. Stunde') + ' (' + esc(pp[0]) + ')' + (own ? ' – bisher' : busyBy ? ' – belegt: ' + esc(cls(busyBy.cls).name + ' ' + busyBy.subj) : '') + '</option>'; }).join('');
     if (firstFree !== null) $('#rlP').value = firstFree; else $('#rlP').selectedIndex = -1;
   };
   $('#rlD').onchange = fill; fill();
 }
 async function doRelocate(l, d, p) {
-  const src = ensureLesson(l); const tid = lessonId(d, p);
-  const dst = { id: tid, type: 'lesson', date: d, p, cls: src.cls, subj: src.subj, topic: src.topic, exam: src.exam || '', sub: !!src.sub, forWhom: src.forWhom || '', status: 'geplant', movedFrom: src.id, deleted: false };
-  await put(dst);
-  for (const t of todosOfLesson(src.id)) { t.lessonId = tid; if (!t.done) t.due = d; await put(t); }
-  for (const f of filesOfLesson(src.id)) { f.lessonId = tid; await put(f); }
-  src.status = 'verlegt'; src.movedTo = tid; src.exam = ''; await put(src);
-  selected = tid; weekStart = monday(parse(d)); renderWeek(); renderBadges();
-  toast('Verlegt auf ' + shortLabel(tid) + ' Stunde', () => unmove(R.get(tid)));
+  const n = l.len || 1; const srcs = [], dsts = [];
+  for (let i = 0; i < n; i++) { const x = lessonAt(l.date, l.p + i); srcs.push(ensureLesson(x)); }
+  for (let i = 0; i < n; i++) {
+    const src = srcs[i], tid = lessonId(d, p + i);
+    const dst = { id: tid, type: 'lesson', date: d, p: p + i, cls: src.cls, subj: src.subj, topic: i === 0 ? src.topic : '', exam: i === 0 ? (src.exam || '') : '', sub: !!src.sub, forWhom: src.forWhom || '', status: 'geplant', movedFrom: src.id, deleted: false };
+    await put(dst); dsts.push(dst);
+  }
+  for (const t of todosOfLesson(l.id)) { t.lessonId = dsts[0].id; if (!t.done) t.due = d; await put(t); }
+  for (const f of filesOfLesson(l.id)) { f.lessonId = dsts[0].id; await put(f); }
+  for (let i = 0; i < n; i++) { srcs[i].status = 'verlegt'; srcs[i].movedTo = dsts[i].id; srcs[i].exam = ''; await put(srcs[i]); }
+  selected = dsts[0].id; weekStart = monday(parse(d)); renderWeek(); renderBadges();
+  toast('Verlegt auf ' + fmtDay(d) + ', ' + perLabel({ p, len: n }) + ' Stunde', () => unmove(R.get(dsts[0].id)));
 }
 async function unmove(dst) {
-  if (!dst || !dst.movedFrom) return; const src = R.get(dst.movedFrom);
-  for (const t of todosOfLesson(dst.id)) { t.lessonId = dst.movedFrom; if (!t.done && src) t.due = src.date; await put(t); }
-  for (const f of filesOfLesson(dst.id)) { f.lessonId = dst.movedFrom; await put(f); }
-  if (src) { src.status = 'geplant'; delete src.movedTo; src.topic = dst.topic; src.exam = dst.exam; await put(src); }
-  await del(dst);
-  selected = src ? src.id : null; if (src) weekStart = monday(parse(src.date)); renderWeek(); toast('Verlegung zurückgenommen');
+  if (!dst) return; const u = unitAt(dst.date, dst.p); if (!u) return;
+  const firstSrc = R.get(R.get(u.id)?.movedFrom);
+  for (const t of todosOfLesson(u.id)) { if (firstSrc) { t.lessonId = firstSrc.id; if (!t.done) t.due = firstSrc.date; await put(t); } }
+  for (const f of filesOfLesson(u.id)) { if (firstSrc) { f.lessonId = firstSrc.id; await put(f); } }
+  for (const id of unitIds(u)) {
+    const dr = R.get(id); if (!dr || !dr.movedFrom) continue; const sr = R.get(dr.movedFrom);
+    if (sr) { sr.status = 'geplant'; delete sr.movedTo; if (sr === firstSrc) { sr.topic = dr.topic; sr.exam = dr.exam; } await put(sr); }
+    await del(dr);
+  }
+  selected = firstSrc ? firstSrc.id : null; if (firstSrc) weekStart = monday(parse(firstSrc.date)); renderWeek(); toast('Verlegung zurückgenommen');
 }
 
 /* Vertretungsstunde in einer freien Stunde */
-function editSub(dIso, p, rec) {
+function editSub(dIso, p, rec, len = 1) {
   const isNew = !rec;
   dialog('<h2>' + (isNew ? 'Vertretung eintragen' : 'Vertretung bearbeiten') + '</h2><span class="step">' + fmtDay(dIso) + ' · ' + (p + 1) + '. Stunde · ' + esc(S.periods[p][0]) + '–' + esc(S.periods[p][1]) + '</span>' +
     '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Klasse</label><input class="t" name="cls" required list="subCls" value="' + esc(rec ? rec.cls : '') + '" placeholder="z. B. 9a"><datalist id="subCls">' + S.classes.map(c => '<option value="' + esc(c.name) + '">').join('') + '</datalist></div>' +
@@ -377,8 +410,9 @@ function editSub(dIso, p, rec) {
       const name = f.cls.value.trim(); if (!name) return false;
       const own = S.classes.find(c => c.name.toLowerCase() === name.toLowerCase());
       const r = rec || { id: lessonId(dIso, p), type: 'lesson', date: dIso, p, status: 'geplant', exam: '' };
-      Object.assign(r, { cls: own ? own.id : name, subj: f.subj.value.trim(), forWhom: f.forWhom.value.trim(), topic: f.topic.value.trim(), sub: true, deleted: false });
-      put(r).then(() => { selected = r.id; renderWeek(); });
+      const upd = { cls: own ? own.id : name, subj: f.subj.value.trim(), forWhom: f.forWhom.value.trim(), sub: true, deleted: false };
+      Object.assign(r, upd, { topic: f.topic.value.trim() });
+      (async () => { await put(r); for (let i = 1; i < len; i++) { const x = R.get(lessonId(dIso, p + i)); if (x) { Object.assign(x, upd); await put(x); } } selected = r.id; renderWeek(); })();
     }, isNew ? 'Eintragen' : 'Speichern');
 }
 function renderWeekGridOnly() { const keep = document.activeElement && document.activeElement.id; renderWeek(); if (keep && $('#' + keep)) $('#' + keep).focus(); }
@@ -404,14 +438,16 @@ function shiftWeek(n) { weekStart = addDays(weekStart, 7 * n); selected = null; 
 function printWeek() {
   const days = [0, 1, 2, 3, 4].map(i => iso(addDays(weekStart, i)));
   let h = '<div class="pr-head"><div><span class="eyebrow">KW ' + isoWeek(weekStart) + ' · Schuljahr ' + esc(S.yearLabel) + '</span><h1>' + esc($('#wkTitle').textContent) + '</h1></div><span class="stamp">Travel Log · Unterricht</span></div>';
-  h += '<div class="pr-grid"><div></div>' + days.map((d, i) => '<div class="gh">' + DAYS_LONG[i] + ' <small>' + fmtShort(d) + '</small></div>').join('');
-  S.periods.forEach((p, r) => {
-    h += '<div class="time"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '–' + esc(p[1]) + '</div>';
-    days.forEach(d => {
-      const hol = holidayOn(d); if (hol) { h += '<div class="pr-c hol">' + (r === 0 ? esc(hol.name) : '') + '</div>'; return; }
-      const l = lessonAt(d, r); if (!l) { h += '<div class="pr-c"></div>'; return; }
+  h += '<div class="pr-grid">' + days.map((d, i) => '<div class="gh" style="grid-row:1;grid-column:' + (i + 2) + '">' + DAYS_LONG[i] + ' <small>' + fmtShort(d) + '</small></div>').join('');
+  S.periods.forEach((p, r) => { h += '<div class="time" style="grid-row:' + (r + 2) + ';grid-column:1"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '–' + esc(p[1]) + '</div>'; });
+  days.forEach((d, c) => {
+    const col = 'grid-column:' + (c + 2) + ';';
+    const hol = holidayOn(d); if (hol) { h += '<div class="pr-c hol" style="' + col + 'grid-row:2/' + (S.periods.length + 2) + '">' + esc(hol.name) + '</div>'; return; }
+    S.periods.forEach((_, r) => {
+      const l = unitAt(d, r); if (!l) { h += '<div class="pr-c" style="' + col + 'grid-row:' + (r + 2) + '"></div>'; return; }
+      if (l.p !== r) return;
       const td = todosOfLesson(l.id);
-      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · entfällt' : '') + (l.status === 'verlegt' ? ' · verlegt → ' + esc(shortLabel(l.movedTo)) : '') + (l.movedFrom ? ' · verlegt' : '') + '</div>' + esc(l.topic) +
+      h += '<div class="pr-c l" style="' + col + 'grid-row:' + (r + 2) + '/' + (r + 2 + l.len) + ';--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · entfällt' : '') + (l.status === 'verlegt' ? ' · verlegt → ' + esc(shortLabel(l.movedTo)) : '') + (l.movedFrom ? ' · verlegt' : '') + '</div>' + esc(l.topic) +
         (td.length ? '<ul>' + td.map(t => '<li>' + (t.done ? '☑ ' : '☐ ') + esc(t.title) + '</li>').join('') + '</ul>' : '') + '</div>';
     });
   });
@@ -432,9 +468,9 @@ function renderToday() {
   const nextDays = [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()];
   const files = all('file').filter(f => !f.distributed && (!f.lessonId || nextDays.includes((R.get(f.lessonId) || {}).date) || ((R.get(f.lessonId) || {}).date || '') < td));
   const exams = []; let n = 0; for (const d of schoolDaysFrom(td)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').length + ' Stunden</span></div>' +
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div>' +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
-    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
+    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || '<p class="empty">Nichts Dringendes.</p>') +
     '<div class="addline"><input class="t" id="hTodo" placeholder="To-do für heute …"><button class="btn" id="hTodoAdd">+</button></div></div>' +
@@ -449,7 +485,15 @@ function renderToday() {
 
 /* ---------- Dateien ---------- */
 let pendingFileCtx = null;
-function pickFiles(ctx = {}) { pendingFileCtx = ctx; $('#filePick').value = ''; $('#filePick').click(); }
+function pickFiles(ctx = {}) { chooseFiles({}, fs => addFiles(fs, ctx)); }
+/* Dateiauswahl: echte <input type=file> in einem <label> (so wie GitHub), damit Safari zuverlässig auswählen lässt */
+const pickLabel = (cls, html, kind, attrs = '') => '<label class="' + cls + '"' + attrs + '>' + html + '<input type="file" class="vh" data-pick="' + kind + '"' + (kind === 'sync' || kind === 'replace' ? '' : ' multiple') + '></label>';
+function bindPickers(root, handlers) { root.querySelectorAll('input[data-pick]').forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { const fs = [...i.files]; if (fs.length && handlers[i.dataset.pick]) handlers[i.dataset.pick](fs); setTimeout(() => { try { i.value = ''; } catch (e) { } }, 0); }; }); }
+function chooseFiles(opts, cb) {
+  document.querySelectorAll('input.tmp-pick').forEach(x => x.remove());
+  const inp = document.createElement('input'); inp.type = 'file'; inp.className = 'vh tmp-pick'; inp.multiple = opts.multiple !== false;
+  document.body.appendChild(inp); inp.onchange = () => { const fs = [...inp.files]; inp.remove(); if (fs.length) cb(fs); }; inp.click();
+}
 async function addFiles(list, ctx = {}) {
   const files = [...list].filter(f => /pdf|image/.test(f.type) || /\.(pdf|png|jpe?g|heic|gif|webp)$/i.test(f.name));
   if (!files.length) { toast('Nur PDF und Bilder möglich'); return; }
@@ -483,8 +527,8 @@ function renderFiles() {
   let list = all('file').sort((a, b) => { const la = R.get(a.lessonId), lb = R.get(b.lessonId); return ((la && la.date) || '9').localeCompare((lb && lb.date) || '9') || b.addedAt - a.addedAt; });
   list = list.filter(f => ui.fileFilter === 'alle' || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
   if (ui.fileCls) list = list.filter(f => f.cls === ui.fileCls);
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div><button class="btn" id="fAdd">+ Datei hinzufügen</button></div>' +
-    '<div class="drop" id="fDrop">PDF oder Bild hierher ziehen oder tippen, um Dateien auszuwählen</div>' +
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div>' +
+    pickLabel('drop', 'PDF oder Bild hierher ziehen oder tippen, um Dateien auszuwählen', 'files', ' id="fDrop" style="display:block"') +
     '<div class="row" style="margin-bottom:10px"><div class="seg">' + [['offen', 'Offen'], ['verteilt', 'Verteilt'], ['alle', 'Alle']].map(([k, n]) => '<button data-ff="' + k + '"' + (ui.fileFilter === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
     clsChips(ui.fileCls, 'fcls') +
     (list.length ? '<table class="ftable"><tr><th>Datei</th><th>Klasse</th><th>Stunde</th><th>Kopien</th><th>Erledigt</th><th></th></tr>' + list.map(f => {
@@ -495,10 +539,7 @@ function renderFiles() {
         '<td class="row" style="flex-wrap:nowrap"><button class="btn ghost small" data-open>Ansehen</button><button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
     }).join('') + '</table>' : '<p class="empty">' + (ui.fileFilter === 'offen' ? 'Nichts zu kopieren oder zu verteilen.' : 'Keine Dateien.') + '</p>') +
     '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>';
-  $('#fAdd').onclick = () => pickFiles({ cls: ui.fileCls });
-  const drop = $('#fDrop'); drop.onclick = () => pickFiles({ cls: ui.fileCls });
-  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files, { cls: ui.fileCls }); };
+  bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }) });
   el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; render(); });
   el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
   el.querySelectorAll('tr[data-f]').forEach(tr => {
@@ -514,19 +555,14 @@ function renderFiles() {
 /* ---------- Tools ---------- */
 function renderTools() {
   const el = $('#v-tools'); const tools = all('tool').sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Werkzeugkoffer</span><h1>Tools</h1></div><button class="btn" id="tAdd">+ Tool hinzufügen</button></div>' +
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Werkzeugkoffer</span><h1>Tools</h1></div>' + pickLabel('btn', '+ Tool hinzufügen', 'tools') + '</div>' +
     '<div class="tiles">' + tools.map(t => '<div class="tile" role="button" tabindex="0" data-t="' + esc(t.id) + '"><button class="ed" data-ted="' + esc(t.id) + '" aria-label="bearbeiten">✎</button><span class="tt">' + esc(t.name) + '</span><span class="td">' + esc(t.desc || '') + '</span><span class="tg">' + ((t.classes || []).map(c => esc(cls(c).name)).join(' · ') || 'alle') + '</span></div>').join('') +
-    '<button class="tile add" id="tAdd2">+ Tool hinzufügen<br><small>HTML-Datei auswählen oder hierher ziehen</small></button></div>' +
-    '<div class="drop" id="tDrop" style="margin-top:14px">HTML-Dateien aus dem Finder hierher ziehen (mehrere auf einmal möglich)</div>' +
+    pickLabel('tile add', '+ Tool hinzufügen<br><small>HTML-Datei auswählen oder hierher ziehen</small>', 'tools') + '</div>' +
+    pickLabel('drop', 'HTML-Dateien aus dem Finder hierher ziehen oder hier tippen (mehrere auf einmal möglich)', 'tools', ' id="tDrop" style="display:block;margin-top:14px"') +
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
-  $('#tAdd').onclick = $('#tAdd2').onclick = () => { $('#toolPick').value = ''; $('#toolPick').click(); };
+  bindPickers(el, { tools: fs => addTools(fs) });
   el.querySelectorAll('[data-t]').forEach(t => { t.onclick = e => { if (e.target.closest('[data-ted]')) return; openTool(R.get(t.dataset.t)); }; t.onkeydown = e => { if (e.key === 'Enter') t.click(); }; });
   el.querySelectorAll('[data-ted]').forEach(b => b.onclick = () => editTool(R.get(b.dataset.ted)));
-  const drop = $('#tDrop');
-  el.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
-  el.ondragleave = e => { if (!el.contains(e.relatedTarget)) drop.classList.remove('over'); };
-  el.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) addTools(e.dataTransfer.files); };
-  drop.onclick = () => { $('#toolPick').value = ''; $('#toolPick').click(); };
 }
 async function addTools(list) {
   let n = 0;
@@ -547,10 +583,10 @@ function editTool(t) {
   dialog('<h2>Tool bearbeiten</h2><label class="f">Name</label><input class="t" name="name" required value="' + esc(t.name) + '">' +
     '<label class="f">Beschreibung</label><input class="t" name="desc" value="' + esc(t.desc || '') + '">' +
     '<label class="f">In den Stunden dieser Klassen anzeigen</label><div class="row">' + S.classes.map(c => '<label style="font-family:var(--f-mono);font-weight:700;color:' + esc(c.color) + '"><input type="checkbox" name="c_' + esc(c.id) + '"' + ((t.classes || []).includes(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') + '</div>' +
-    '<div class="row" style="margin-top:14px"><button type="button" class="btn ghost small" id="tReplace">Neue Version laden …</button><button type="button" class="btn danger small" id="tDel">Tool entfernen</button></div>',
+    '<div class="row" style="margin-top:14px">' + pickLabel('btn ghost small', 'Neue Version laden …', 'replace') + '<button type="button" class="btn danger small" id="tDel">Tool entfernen</button></div>',
     f => { t.name = f.name.value.trim() || t.name; t.desc = f.desc.value.trim(); t.classes = S.classes.filter(c => f['c_' + c.id].checked).map(c => c.id); put(t).then(render); });
   $('#tDel').onclick = () => { del(t).then(() => { delBlob(t.id); render(); }); $('#dlg').close(); toast('Tool entfernt'); };
-  $('#tReplace').onclick = () => { $('#dlg').close(); const inp = document.createElement('input'); inp.type = 'file'; inp.onchange = async () => { const file = inp.files[0]; if (!file) return; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); toast('Neue Version gespeichert'); }; inp.click(); };
+  bindPickers($('#dlg'), { replace: async fs => { const file = fs[0]; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); $('#dlg').close(); toast('Neue Version gespeichert'); } });
 }
 let toolUrl = null;
 async function openTool(t) {
@@ -602,6 +638,9 @@ async function importSync(file) {
     if (r.deleted) await delBlob(r.id);
   }
   for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, await dataURLToBlob(u)); }
+  // doppelte Tools (gleicher Name, auf zwei Geräten getrennt hinzugefügt) zusammenfassen: neueste Version bleibt
+  const byName = {}; for (const t of all('tool')) (byName[t.name] = byName[t.name] || []).push(t);
+  for (const list of Object.values(byName)) if (list.length > 1) { list.sort((a, b) => (b.blobAt || 0) - (a.blobAt || 0)); for (const t of list.slice(1)) { await del(t); await delBlob(t.id); } }
   localStorage.setItem('tl-lastsync', Date.now()); localStorage.setItem('tl-lastsync-from', data.device || '');
   render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert');
 }
@@ -615,12 +654,12 @@ function renderSync() {
     '<label class="chk" style="border:0;margin-top:10px"><input type="checkbox" id="sTools"' + (S.syncWithTools ? ' checked' : '') + '><span class="tx">Tools mitschicken (macht die Datei größer, ca. 3 MB)</span></label>' +
     '<p class="note">Zuletzt gesendet: ' + f(le) + '</p></div>' +
     '<div class="card"><span class="step">Stop 2 · Auf dem anderen Gerät</span><h2>Sync-Datei laden</h2>' +
-    '<p style="margin-top:0">Die per AirDrop empfangene Datei liegt in „Dateien“ (iPad/iPhone) oder im Download-Ordner (Mac). Hier auswählen:</p>' +
-    '<button class="btn" id="sLoad">Sync-Datei laden …</button>' +
+    '<p style="margin-top:0">Die per AirDrop empfangene Datei liegt in „Dateien“ (iPad/iPhone) oder im Download-Ordner (Mac). Hier auswählen oder einfach ins Fenster ziehen:</p>' + pickLabel('drop', 'Sync-Datei hierher ziehen oder hier tippen', 'sync', ' style="display:block"') + '' +
+    pickLabel('btn', 'Sync-Datei laden …', 'sync', ' style="display:inline-block"') +
     '<p class="note">Zuletzt geladen: ' + f(ls) + (localStorage.getItem('tl-lastsync-from') ? ' (von ' + esc(localStorage.getItem('tl-lastsync-from')) + ')' : '') + '<br>Es wird zusammengeführt, nichts überschrieben: Pro Eintrag gewinnt die neuere Änderung. Auch Gelöschtes kommt mit.</p></div></div>' +
     '<div class="card"><span class="step">Tipp</span><p style="margin:0">Sende nach dem Abgleich auch in die Gegenrichtung, wenn du auf beiden Geräten etwas geändert hast. Die Sync-Datei ist zugleich deine Datensicherung. Speichere ab und zu eine Kopie mit „Speichern unter …“.</p></div>';
   $('#sShare').onclick = exportShare; $('#sSave').onclick = exportSaveAs;
-  $('#sLoad').onclick = () => { $('#syncPick').value = ''; $('#syncPick').click(); };
+  bindPickers(el, { sync: fs => importSync(fs[0]) });
   $('#sTools').onchange = e => { S.syncWithTools = e.target.checked; put(S).then(render); };
 }
 
@@ -684,11 +723,24 @@ async function init() {
   g.addEventListener('touchend', e => { if (sx === null) return; const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null; if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) shiftWeek(dx < 0 ? 1 : -1); }, { passive: true });
   document.addEventListener('keydown', e => { if (view !== 'woche' || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'ArrowLeft') shiftWeek(-1); if (e.key === 'ArrowRight') shiftWeek(1); });
   // Dateien / Tools / Sync
-  $('#filePick').onchange = e => { if (e.target.files.length) addFiles(e.target.files, pendingFileCtx || {}); };
-  $('#toolPick').onchange = e => { if (e.target.files.length) addTools(e.target.files); };
-  $('#syncPick').onchange = e => { if (e.target.files[0]) importSync(e.target.files[0]); };
   $('#tfBack').onclick = closeTool;
   $('#tfNew').onclick = () => { if (toolUrl) window.open(toolUrl, '_blank'); };
+  // Dateien überall ins Fenster ziehen: HTML → Tools, JSON → Abgleich, PDF/Bilder → Dateien
+  let dragDepth = 0;
+  const mark = on => document.querySelectorAll('.drop').forEach(d => d.classList.toggle('over', on));
+  document.addEventListener('dragenter', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { dragDepth++; mark(true); } });
+  document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; mark(false); } });
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', async e => {
+    e.preventDefault(); dragDepth = 0; mark(false);
+    const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
+    const isHtml = f => /\.html?$/i.test(f.name) || f.type === 'text/html';
+    const isJson = f => /\.json$/i.test(f.name) || f.type === 'application/json';
+    const html = files.filter(isHtml), json = files.filter(isJson), rest = files.filter(f => !isHtml(f) && !isJson(f));
+    if (json.length) await importSync(json[0]);
+    if (html.length) { if (view !== 'tools') go('tools'); await addTools(html); }
+    if (rest.length) { const l = view === 'woche' && selected ? lessonFromId(selected) : null; addFiles(rest, l ? { cls: l.cls, lessonId: l.id, lesson: l } : { cls: ui.fileCls }); }
+  });
   // Wochenende: nächste Woche zeigen
   const wd = (new Date().getDay() + 6) % 7; if (wd >= 5) weekStart = addDays(monday(new Date()), 7);
   go(localStorage.getItem('tl-view') || 'heute');
