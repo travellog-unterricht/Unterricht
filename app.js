@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -471,7 +471,7 @@ function renderTools() {
 async function addTools(list) {
   let n = 0;
   for (const file of list) {
-    if (!/\.html?$/i.test(file.name)) continue;
+    if (!/\.html?$/i.test(file.name) && file.type !== 'text/html') { const head = (await file.slice(0, 600).text()).toLowerCase(); if (!head.includes('<html') && !head.includes('<!doctype html')) continue; }
     const def = DEFAULT_TOOLS.find(d => d.file.toLowerCase().replace(/[\s_]/g, '') === file.name.toLowerCase().replace(/[\s_]/g, '').replace(/^[0-9a-f]{8}-/, ''));
     let name = def ? def.name : file.name.replace(/\.html?$/i, '').replace(/[_-]+/g, ' ');
     if (!def) { const txt = await file.slice(0, 4000).text(); const m = /<title>([^<]{1,80})<\/title>/i.exec(txt); if (m) name = m[1].trim(); }
@@ -490,7 +490,7 @@ function editTool(t) {
     '<div class="row" style="margin-top:14px"><button type="button" class="btn ghost small" id="tReplace">Neue Version laden …</button><button type="button" class="btn danger small" id="tDel">Tool entfernen</button></div>',
     f => { t.name = f.name.value.trim() || t.name; t.desc = f.desc.value.trim(); t.classes = S.classes.filter(c => f['c_' + c.id].checked).map(c => c.id); put(t).then(render); });
   $('#tDel').onclick = () => { del(t).then(() => { delBlob(t.id); render(); }); $('#dlg').close(); toast('Tool entfernt'); };
-  $('#tReplace').onclick = () => { $('#dlg').close(); const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.html,.htm'; inp.onchange = async () => { const file = inp.files[0]; if (!file) return; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); toast('Neue Version gespeichert'); }; inp.click(); };
+  $('#tReplace').onclick = () => { $('#dlg').close(); const inp = document.createElement('input'); inp.type = 'file'; inp.onchange = async () => { const file = inp.files[0]; if (!file) return; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); toast('Neue Version gespeichert'); }; inp.click(); };
 }
 let toolUrl = null;
 async function openTool(t) {
