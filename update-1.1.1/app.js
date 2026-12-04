@@ -1,0 +1,637 @@
+/* Travel Log · Unterricht – App-Logik
+   Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
+'use strict';
+const APP_VERSION = '1.1.1';
+const DB_NAME = 'tl-unterricht';
+const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
+const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const CATS = ['Korrektur', 'Kopieren', 'Orga'];
+const SUBJECTS = { E: 'Englisch', KL: 'Klassenlehrerstunde', WBS: 'WBS', GK: 'Gemeinschaftskunde', Rel: 'Religion', RFL: 'Ready for Life' };
+
+/* ---------- Standarddaten (aus dem Stundenplan 2026/27) ---------- */
+function defaultSettings() {
+  return {
+    id: 'settings', type: 'settings', updatedAt: 1,
+    yearLabel: '2026/27', yearStart: '2026-09-14', yearEnd: '2027-07-28',
+    classes: [
+      { id: '7b', name: '7b', color: '#2f6b88', size: 28 },
+      { id: '8c', name: '8c', color: '#3f7a4a', size: 28 },
+      { id: '10a', name: '10a', color: '#8e2f3a', size: 28 },
+      { id: '10b', name: '10b', color: '#6a4c86', size: 28 },
+      { id: '10ad', name: '10ad', color: '#26406b', size: 18 }
+    ],
+    periods: [['7:45', '8:30'], ['8:35', '9:20'], ['9:40', '10:25'], ['10:30', '11:10'], ['11:10', '11:55'], ['12:10', '12:55'], ['13:00', '13:35']],
+    pauseAfter: [2, 4], // Pause nach der 2. und 5. Stunde (Index 1 und 4 -> vor Index 2 und 5)
+    slots: {
+      '0-0': ['10a', 'KL'], '0-1': ['10a', 'WBS'], '0-3': ['7b', 'E'], '0-4': ['7b', 'E'],
+      '1-1': ['7b', 'E'], '1-2': ['10a', 'E'], '1-3': ['8c', 'E'], '1-4': ['8c', 'E'], '1-5': ['10ad', 'Rel'], '1-6': ['10ad', 'Rel'],
+      '2-3': ['10a', 'E'], '2-4': ['10a', 'E'],
+      '3-2': ['8c', 'E'], '3-3': ['7b', 'E'], '3-5': ['8c', 'RFL'], '3-6': ['8c', 'RFL'],
+      '4-0': ['8c', 'E'], '4-2': ['10a', 'E'], '4-3': ['10b', 'GK'], '4-4': ['10a', 'GK']
+    },
+    holidays: [
+      { name: 'Herbstferien', from: '2026-10-26', to: '2026-10-31' },
+      { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
+      { name: 'Osterferien', from: '2027-03-25', to: '2027-04-03' },
+      { name: 'Christi Himmelfahrt', from: '2027-05-06', to: '2027-05-06' },
+      { name: 'Pfingstmontag', from: '2027-05-17', to: '2027-05-17' },
+      { name: 'Pfingstferien', from: '2027-05-18', to: '2027-05-29' },
+      { name: 'Sommerferien', from: '2027-07-29', to: '2027-09-11' }
+    ],
+    syncWithTools: true
+  };
+}
+const DEFAULT_TOOLS = [
+  { file: 'Vokabeltest-Generator Klasse 10.html', name: 'Vokabeltest Klasse 10', desc: 'Short Tests A/B mit Lösungen', classes: ['10a', '10b'] },
+  { file: 'Vokabeltest-Generator USA.html', name: 'Vokabeltest USA', desc: 'Zoom in, Units 1–5, AE/BE', classes: ['10a'] },
+  { file: 'topics7_Testgenerator.html', name: 'topics 7 Testgenerator', desc: 'Short Tests aus den Track-Sätzen', classes: ['7b'] },
+  { file: 'Irregular Verbs Short Test Generator.html', name: 'Irregular Verbs', desc: 'Short Test Generator', classes: ['7b', '8c'] },
+  { file: 'Notenschluessel.html', name: 'Notenschlüssel', desc: 'Linear, Note 1,0–6,0', classes: [] }
+];
+
+/* ---------- Hilfsfunktionen ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const pad = n => String(n).padStart(2, '0');
+const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const monday = d => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const wd = (x.getDay() + 6) % 7; return addDays(x, -wd); };
+const todayIso = () => iso(new Date());
+const fmtShort = s => { const d = parse(s); return d.getDate() + '.' + (d.getMonth() + 1) + '.'; };
+const fmtDay = s => { const d = parse(s); return DAYS_LONG[(d.getDay() + 6) % 7].slice(0, 2) + ' ' + fmtShort(s); };
+function isoWeek(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const dn = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - dn); const y = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); return Math.ceil(((t - y) / 864e5 + 1) / 7); }
+const extOf = n => (n.split('.').pop() || '').toUpperCase().slice(0, 4);
+
+/* ---------- Speicher (IndexedDB) ---------- */
+let db;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('records', { keyPath: 'id' }); d.createObjectStore('blobs'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+const tx = (store, mode, fn) => new Promise((res, rej) => { const t = db.transaction(store, mode); const s = t.objectStore(store); const out = fn(s); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); });
+const idbGetAll = store => new Promise((res, rej) => { const r = db.transaction(store).objectStore(store).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbGet = (store, key) => new Promise((res, rej) => { const r = db.transaction(store).objectStore(store).get(key); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbKeys = store => new Promise((res, rej) => { const r = db.transaction(store).objectStore(store).getAllKeys(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+const R = new Map(); // alle Datensätze im Speicher
+let S; // Einstellungen
+function put(rec) { rec.updatedAt = Date.now(); R.set(rec.id, rec); if (rec.type === 'settings') S = rec; return tx('records', 'readwrite', s => s.put(rec)); }
+function del(rec) { rec.deleted = true; return put(rec); } // Grabstein, damit Löschen auch beim Abgleich ankommt
+const putBlob = (id, blob) => tx('blobs', 'readwrite', s => s.put(blob, id));
+const getBlob = id => idbGet('blobs', id);
+const delBlob = id => tx('blobs', 'readwrite', s => s.delete(id));
+const all = type => [...R.values()].filter(r => r.type === type && !r.deleted);
+
+/* ---------- Stundenplan-Logik ---------- */
+const cls = id => S.classes.find(c => c.id === id) || { id, name: id, color: '#5f6b78', size: 28 };
+const color = id => cls(id).color;
+const subjName = s => SUBJECTS[s] || s;
+function holidayOn(dIso) { return S.holidays.find(h => dIso >= h.from && dIso <= h.to); }
+function lessonId(dIso, p) { return 'L:' + dIso + ':' + p; }
+function slotFor(dIso, p) { const wd = (parse(dIso).getDay() + 6) % 7; return wd < 5 ? S.slots[wd + '-' + p] : null; }
+/* Stunde an Datum/Stunde: Plan-Eintrag + gespeicherte Inhalte */
+function lessonAt(dIso, p) {
+  const rec = R.get(lessonId(dIso, p));
+  const slot = slotFor(dIso, p);
+  if (rec && !rec.deleted && rec.cls) return { ...rec, cls: rec.cls, subj: rec.subj };
+  if (!slot) return null;
+  return { id: lessonId(dIso, p), type: 'lesson', date: dIso, p, cls: slot[0], subj: slot[1], topic: '', status: 'geplant', exam: '', virtual: true };
+}
+function ensureLesson(l) { let rec = R.get(l.id); if (!rec || rec.deleted) { rec = { id: l.id, type: 'lesson', date: l.date, p: l.p, cls: l.cls, subj: l.subj, topic: '', status: 'geplant', exam: '' }; } return rec; }
+function lessonsOfDay(dIso) { if (holidayOn(dIso)) return []; const out = []; S.periods.forEach((_, p) => { const l = lessonAt(dIso, p); if (l) out.push(l); }); return out; }
+function* schoolDaysFrom(dIso, dir = 1, max = 400) { let d = parse(dIso); for (let i = 0; i < max; i++) { const wd = (d.getDay() + 6) % 7; const s = iso(d); if (wd < 5 && !holidayOn(s)) yield s; d = addDays(d, dir); } }
+function nextLessonOf(l, dir = 1) {
+  for (const d of schoolDaysFrom(l.date, dir)) {
+    const ps = dir > 0 ? S.periods.map((_, i) => i) : S.periods.map((_, i) => i).reverse();
+    for (const p of ps) {
+      if (d === l.date && (dir > 0 ? p <= l.p : p >= l.p)) continue;
+      const x = lessonAt(d, p); if (x && x.cls === l.cls && x.subj === l.subj) return x;
+    }
+  }
+  return null;
+}
+function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLessonOf(x, -1); if (!x) return null; if (x.topic && x.status !== 'ausgefallen') return x; } return null; }
+const todosOfLesson = id => all('todo').filter(t => t.lessonId === id);
+const filesOfLesson = id => all('file').filter(f => f.lessonId === id);
+function upcomingLessonsOf(clsId, n = 12) { const out = []; for (const d of schoolDaysFrom(todayIso())) { for (const l of lessonsOfDay(d)) if (!clsId || l.cls === clsId) out.push(l); if (out.length >= n) break; } return out.slice(0, n); }
+const lessonLabel = l => fmtDay(l.date) + ', ' + (l.p + 1) + '. Std · ' + cls(l.cls).name + ' ' + l.subj;
+
+/* ---------- Zustand & Navigation ---------- */
+let view = 'woche', weekStart = monday(new Date()), selected = null;
+const ui = { todoCat: 'Alle', todoCls: '', hideDone: true, fileFilter: 'offen', fileCls: '' };
+function go(v) {
+  view = v; localStorage.setItem('tl-view', v);
+  document.querySelectorAll('#nav button[data-v]').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+  render(); $('#main').scrollTop = 0;
+}
+function render() {
+  $('#brandYear').textContent = 'Schuljahr ' + S.yearLabel;
+  renderBadges(); renderSyncInfo();
+  ({ heute: renderToday, woche: renderWeek, todo: renderTodos, dateien: renderFiles, tools: renderTools, sync: renderSync, settings: renderSettings })[view]();
+}
+function renderBadges() {
+  const open = all('todo').filter(t => !t.done && t.due && t.due <= todayIso()).length;
+  $('#bTodo').textContent = open || ''; $('#bTodo').hidden = !open;
+  const f = all('file').filter(f => !f.distributed).length;
+  $('#bFiles').textContent = f || ''; $('#bFiles').hidden = !f;
+}
+function renderSyncInfo() {
+  const last = +localStorage.getItem('tl-lastsync') || 0;
+  const days = last ? Math.floor((Date.now() - last) / 864e5) : null;
+  const el = $('#syncInfo');
+  el.classList.toggle('warn', days === null || days >= 3);
+  el.innerHTML = 'Letzter Abgleich:<br><b>' + (days === null ? 'noch nie' : days === 0 ? 'heute' : days === 1 ? 'gestern' : 'vor ' + days + ' Tagen') + '</b>' + (localStorage.getItem('tl-lastsync-from') ? ' · ' + esc(localStorage.getItem('tl-lastsync-from')) : '');
+}
+function toast(msg, undo) {
+  const t = $('#toast'); t.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button>Rückgängig</button>' : ''); t.hidden = false;
+  if (undo) t.querySelector('button').onclick = () => { undo(); t.hidden = true; };
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, undo ? 6000 : 2600);
+}
+
+/* ---------- Dialog ---------- */
+function dialog(html, onOk, okLabel = 'Speichern') {
+  const d = $('#dlg');
+  d.innerHTML = '<form method="dialog">' + html + '<div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn" value="ok">' + esc(okLabel) + '</button></div></form>';
+  const f = d.querySelector('form');
+  f.onsubmit = e => { if (e.submitter && e.submitter.value === 'ok') { e.preventDefault(); if (onOk(f) !== false) d.close(); } };
+  d.showModal(); const first = d.querySelector('input,select,textarea'); if (first) setTimeout(() => first.focus(), 50);
+  return d;
+}
+const clsOptions = (sel, empty = 'keine Klasse') => '<option value="">' + empty + '</option>' + S.classes.map(c => '<option value="' + esc(c.id) + '"' + (c.id === sel ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+const clsChips = (sel, attr) => '<div class="chips"><button class="chip" data-' + attr + '=""' + (!sel ? ' aria-pressed="true"' : '') + '>Alle Klassen</button>' + S.classes.map(c => '<button class="chip" style="--c:' + esc(c.color) + '" data-' + attr + '="' + esc(c.id) + '"' + (sel === c.id ? ' aria-pressed="true"' : '') + '>' + esc(c.name) + '</button>').join('') + '</div>';
+
+/* ---------- To-dos ---------- */
+function todoSub(t) {
+  const bits = [];
+  if (t.cls) bits.push('<span class="pill" style="--c:' + esc(color(t.cls)) + '">' + esc(cls(t.cls).name) + '</span>');
+  if (t.cat) bits.push(esc(t.cat));
+  if (t.due) { const late = !t.done && t.due < todayIso(); bits.push('<span class="' + (late || t.due === todayIso() ? 'due' : '') + '">' + (t.due === todayIso() ? 'heute' : fmtDay(t.due)) + '</span>'); }
+  if (t.repeat != null && t.repeat !== '') bits.push('↻ jeden ' + DAYS_LONG[t.repeat]);
+  if (t.lessonId) { const l = R.get(t.lessonId); if (l) bits.push('Stunde ' + fmtShort(l.date)); }
+  return bits.join(' · ');
+}
+function todoRow(t, opts = {}) {
+  return '<div class="chk' + (t.done ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><input type="checkbox"' + (t.done ? ' checked' : '') + ' aria-label="erledigt">' +
+    '<div class="tx">' + (t.star ? '<span class="star">★ </span>' : '') + '<b class="ti">' + esc(t.title) + '</b>' + (opts.compact ? '' : '<div class="sub">' + todoSub(t) + '</div>') + '</div>' +
+    '<button class="x" data-edit-todo="' + esc(t.id) + '" aria-label="bearbeiten">✎</button></div>';
+}
+async function toggleTodo(id, done) {
+  const t = R.get(id); if (!t) return;
+  t.done = done; t.doneAt = done ? Date.now() : null; await put(t);
+  if (done && t.repeat != null && t.repeat !== '' && !t.spawned) {
+    // nächste Wiederholung anlegen
+    let base = t.due ? parse(t.due) : new Date(); let d = addDays(base, 1); while (((d.getDay() + 6) % 7) !== +t.repeat) d = addDays(d, 1);
+    t.spawned = true; await put(t);
+    await put({ id: uid(), type: 'todo', title: t.title, cls: t.cls, cat: t.cat, star: t.star, due: iso(d), repeat: t.repeat, done: false });
+    toast('Erledigt. Nächste Wiederholung: ' + fmtDay(iso(d)));
+  }
+  render();
+}
+function editTodo(t, preset = {}) {
+  const isNew = !t; t = t || { id: uid(), type: 'todo', title: '', done: false, ...preset };
+  dialog('<h2>' + (isNew ? 'Neues To-do' : 'To-do bearbeiten') + '</h2>' +
+    '<label class="f">Was?</label><input class="t" name="title" required value="' + esc(t.title) + '">' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Fällig</label><input class="t" type="date" name="due" value="' + esc(t.due || '') + '"></div>' +
+    '<div style="flex:1"><label class="f">Klasse</label><select class="t" name="cls">' + clsOptions(t.cls) + '</select></div></div>' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Kategorie</label><select class="t" name="cat"><option value="">–</option>' + CATS.map(c => '<option' + (t.cat === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></div>' +
+    '<div style="flex:1"><label class="f">Wiederholen</label><select class="t" name="repeat"><option value="">nie</option>' + DAYS_LONG.slice(0, 5).map((d, i) => '<option value="' + i + '"' + (String(t.repeat) === String(i) ? ' selected' : '') + '>jeden ' + d + '</option>').join('') + '</select></div></div>' +
+    '<label class="chk" style="border:0"><input type="checkbox" name="star"' + (t.star ? ' checked' : '') + '><span class="tx">Wichtig ★</span></label>' +
+    (isNew ? '' : '<button type="button" class="btn danger small" id="delTodo">To-do löschen</button>'),
+    f => { t.title = f.title.value.trim(); if (!t.title) return false; t.due = f.due.value; t.cls = f.cls.value; t.cat = f.cat.value; t.repeat = f.repeat.value === '' ? null : +f.repeat.value; t.star = f.star.checked; put(t).then(render); });
+  const db_ = $('#delTodo'); if (db_) db_.onclick = () => { del(t).then(render); $('#dlg').close(); toast('To-do gelöscht', () => { t.deleted = false; put(t).then(render); }); };
+}
+function bindTodoEvents(root) {
+  root.querySelectorAll('[data-todo] input[type=checkbox]').forEach(cb => cb.onchange = () => toggleTodo(cb.closest('[data-todo]').dataset.todo, cb.checked));
+  root.querySelectorAll('[data-edit-todo]').forEach(b => b.onclick = () => editTodo(R.get(b.dataset.editTodo)));
+}
+function renderTodos() {
+  const el = $('#v-todo');
+  let list = all('todo');
+  if (ui.todoCat !== 'Alle') list = list.filter(t => t.cat === ui.todoCat);
+  if (ui.todoCls) list = list.filter(t => t.cls === ui.todoCls);
+  const open = list.filter(t => !t.done), done = list.filter(t => t.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  const td = todayIso(), we = iso(addDays(monday(new Date()), 6));
+  const sortT = (a, b) => (b.star ? 1 : 0) - (a.star ? 1 : 0) || (a.due || '9999').localeCompare(b.due || '9999');
+  const groups = [['Überfällig & heute', open.filter(t => t.due && t.due <= td)], ['Diese Woche', open.filter(t => t.due && t.due > td && t.due <= we)], ['Später', open.filter(t => t.due && t.due > we)], ['Ohne Datum', open.filter(t => !t.due)]];
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Packliste</span><h1>To-dos</h1></div><div class="row"><div class="seg" id="catSeg">' +
+    ['Alle', ...CATS].map(c => '<button data-cat="' + c + '"' + (ui.todoCat === c ? ' aria-pressed="true"' : '') + '>' + c + '</button>').join('') + '</div><button class="btn" id="newTodo">+ Neu</button></div></div>' +
+    clsChips(ui.todoCls, 'tcls') +
+    '<div class="card"><div class="addline"><input class="t" id="quickTodo" placeholder="Schnell eintragen … (Enter)"><button class="btn" id="quickAdd">+</button></div>' +
+    groups.map(([n, g]) => g.length ? '<span class="step" style="margin-top:14px">' + n + '</span>' + g.sort(sortT).map(t => todoRow(t)).join('') : '').join('') +
+    (!open.length ? '<p class="empty">Nichts offen. Gute Reise!</p>' : '') + '</div>' +
+    '<div class="row"><button class="btn ghost" id="toggleDone">' + (ui.hideDone ? 'Erledigte zeigen (' + done.length + ')' : 'Erledigte ausblenden') + '</button>' + (done.length && !ui.hideDone ? '<button class="btn danger" id="clearDone">Erledigte löschen</button>' : '') + '</div>' +
+    (!ui.hideDone && done.length ? '<div class="card" style="margin-top:12px">' + done.map(t => todoRow(t)).join('') + '</div>' : '');
+  el.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { ui.todoCat = b.dataset.cat; render(); });
+  el.querySelectorAll('[data-tcls]').forEach(b => b.onclick = () => { ui.todoCls = b.dataset.tcls; render(); });
+  $('#newTodo').onclick = () => editTodo(null, { cls: ui.todoCls, cat: ui.todoCat === 'Alle' ? '' : ui.todoCat });
+  const qa = () => { const v = $('#quickTodo').value.trim(); if (!v) return; put({ id: uid(), type: 'todo', title: v, done: false, cls: ui.todoCls, cat: ui.todoCat === 'Alle' ? '' : ui.todoCat }).then(() => { render(); $('#quickTodo').focus(); }); };
+  $('#quickAdd').onclick = qa; $('#quickTodo').onkeydown = e => { if (e.key === 'Enter') qa(); };
+  $('#toggleDone').onclick = () => { ui.hideDone = !ui.hideDone; render(); };
+  if ($('#clearDone')) $('#clearDone').onclick = async () => { for (const t of done) await del(t); render(); toast(done.length + ' erledigte To-dos gelöscht'); };
+  bindTodoEvents(el);
+}
+
+/* ---------- Woche ---------- */
+function renderWeek() {
+  const ws = weekStart, days = [0, 1, 2, 3, 4].map(i => iso(addDays(ws, i))), td = todayIso();
+  const we = addDays(ws, 4);
+  $('#wkEyebrow').textContent = 'KW ' + isoWeek(ws) + ' · Schuljahr ' + S.yearLabel;
+  $('#wkTitle').textContent = ws.getDate() + '.' + (ws.getMonth() !== we.getMonth() ? ' ' + MONTHS[ws.getMonth()] : '') + ' – ' + we.getDate() + '. ' + MONTHS[we.getMonth()] + (ws.getFullYear() !== we.getFullYear() ? ' ' + we.getFullYear() : '');
+  let h = '<div></div>' + days.map((d, i) => '<div class="gh' + (d === td ? ' today' : '') + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small></div>').join('');
+  S.periods.forEach((p, r) => {
+    if (S.pauseAfter.includes(r)) h += '<div class="pz">PAUSE</div>' + '<div></div>'.repeat(5);
+    h += '<div class="time"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '<br>' + esc(p[1]) + '</div>';
+    days.forEach(d => {
+      const hol = holidayOn(d);
+      if (hol) { h += '<div class="cell hol">' + (r === 0 || r === 3 ? esc(hol.name) : '') + '</div>'; return; }
+      const l = lessonAt(d, r);
+      if (!l) { h += '<button class="cell free" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
+      const nt = todosOfLesson(l.id).filter(t => !t.done).length, nf = filesOfLesson(l.id).length;
+      h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '">' +
+        '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
+        (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '<span class="topic ph">Thema eintragen …</span>') +
+        '<span class="meta">' + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + '</span></button>';
+    });
+  });
+  $('#grid').innerHTML = h;
+  const selL = selected ? lessonFromId(selected) : null;
+  if (selL && days.includes(selL.date)) renderDetail(selL); else { const first = defaultSelection(days); first ? (selected = first.id, renderDetail(first), $('#grid').querySelector('[data-l="' + first.id + '"]')?.classList.add('sel')) : ($('#detail').innerHTML = '<p class="empty">Diese Woche ist kein Unterricht.</p>'); }
+}
+function lessonFromId(id) { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id); return m ? lessonAt(m[1], +m[2]) : null; }
+function defaultSelection(days) {
+  const now = new Date(), td = todayIso();
+  const cur = S.periods.findIndex(p => { const [h, m] = p[1].split(':').map(Number); return now.getHours() * 60 + now.getMinutes() <= h * 60 + m; });
+  for (const d of days) { if (d < td) continue; for (let p = d === td ? Math.max(cur, 0) : 0; p < S.periods.length; p++) { if (holidayOn(d)) break; const l = lessonAt(d, p); if (l) return l; } }
+  for (const d of days) for (const l of lessonsOfDay(d)) return l;
+  return null;
+}
+function renderDetail(l) {
+  const el = $('#detail'); el.style.setProperty('--c', color(l.cls));
+  const p = S.periods[l.p], todos = todosOfLesson(l.id), files = filesOfLesson(l.id), last = lastWithTopic(l), nxt = nextLessonOf(l);
+  const tools = l.sub ? [] : all('tool').filter(t => (t.classes || []).includes(l.cls));
+  el.innerHTML = '<span class="step">' + fmtDay(l.date) + ' · ' + (l.p + 1) + '. Stunde · ' + esc(p[0]) + '–' + esc(p[1]) + '</span>' +
+    '<div class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + '</div>' + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') +
+    '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
+    '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
+    '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd">+</button></div>' +
+    '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
+    '<button class="btn ghost small" id="dFileAdd" style="margin-top:6px">+ Datei</button>' +
+    (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
+    (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>')) +
+    '<label class="f">Status</label><div class="seg" id="dStatus">' + ['geplant', 'gehalten', 'ausgefallen'].map(s => '<button data-s="' + s + '"' + ((l.status || 'geplant') === s ? ' aria-pressed="true"' : '') + '>' + s + '</button>').join('') + '</div>' +
+    '<div class="actions">' + (l.sub ? '<button class="btn ghost" id="dSubEdit">Vertretung bearbeiten</button><button class="btn danger" id="dSubDel">Vertretung entfernen</button>' : '') + (nxt && !l.sub ? '<button class="btn ghost" id="dMove">→ In nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '') +
+    '<button class="btn ghost" id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : 'Test / Klassenarbeit markieren') + '</button>' +
+    tools.map(t => '<button class="btn ghost" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>';
+  const save = async (fn) => { const rec = ensureLesson(l); fn(rec); await put(rec); };
+  const ti = $('#dTopic');
+  ti.onchange = () => save(r => r.topic = ti.value.trim()).then(() => renderWeekGridOnly());
+  ti.onkeydown = e => { if (e.key === 'Enter') ti.blur(); };
+  const addT = () => { const v = $('#dTodoIn').value.trim(); if (!v) return; save(() => { }).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { renderWeek(); $('#dTodoIn').focus(); }); };
+  $('#dTodoAdd').onclick = addT; $('#dTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
+  bindTodoEvents(el);
+  el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
+  $('#dFileAdd').onclick = () => pickFiles({ cls: l.cls, lessonId: l.id, lesson: l });
+  el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => save(r => r.status = b.dataset.s).then(renderWeek));
+  if ($('#dMove')) $('#dMove').onclick = () => moveToNext(l, nxt);
+  $('#dExam').onclick = () => {
+    if (l.exam) return save(r => r.exam = '').then(renderWeek);
+    dialog('<h2>Test markieren</h2><label class="f">Art</label><select class="t" name="k"><option>Short Test</option><option>Klassenarbeit</option><option>Vokabeltest</option><option>GFS</option><option>Präsentation</option></select>',
+      f => { save(r => r.exam = f.k.value).then(renderWeek); }, 'Markieren');
+  };
+  el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openTool(R.get(b.dataset.tool)));
+  if (l.sub) {
+    $('#dSubEdit').onclick = () => editSub(l.date, l.p, R.get(l.id));
+    $('#dSubDel').onclick = async () => { const rec = R.get(l.id); const lt = todosOfLesson(l.id); await del(rec); selected = null; renderWeek(); toast('Vertretung entfernt', async () => { rec.deleted = false; await put(rec); selected = rec.id; renderWeek(); }); };
+  }
+}
+/* Vertretungsstunde in einer freien Stunde */
+function editSub(dIso, p, rec) {
+  const isNew = !rec;
+  dialog('<h2>' + (isNew ? 'Vertretung eintragen' : 'Vertretung bearbeiten') + '</h2><span class="step">' + fmtDay(dIso) + ' · ' + (p + 1) + '. Stunde · ' + esc(S.periods[p][0]) + '–' + esc(S.periods[p][1]) + '</span>' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Klasse</label><input class="t" name="cls" required list="subCls" value="' + esc(rec ? rec.cls : '') + '" placeholder="z. B. 9a"><datalist id="subCls">' + S.classes.map(c => '<option value="' + esc(c.name) + '">').join('') + '</datalist></div>' +
+    '<div style="flex:1"><label class="f">Fach</label><input class="t" name="subj" value="' + esc(rec ? rec.subj : '') + '" placeholder="z. B. M"></div></div>' +
+    '<label class="f">Für wen (optional)</label><input class="t" name="forWhom" value="' + esc(rec ? rec.forWhom || '' : '') + '" placeholder="Kürzel der Lehrkraft">' +
+    '<label class="f">Grobthema / Auftrag</label><input class="t" name="topic" value="' + esc(rec ? rec.topic : '') + '" placeholder="z. B. Arbeitsblatt S. 34">',
+    f => {
+      const name = f.cls.value.trim(); if (!name) return false;
+      const own = S.classes.find(c => c.name.toLowerCase() === name.toLowerCase());
+      const r = rec || { id: lessonId(dIso, p), type: 'lesson', date: dIso, p, status: 'geplant', exam: '' };
+      Object.assign(r, { cls: own ? own.id : name, subj: f.subj.value.trim(), forWhom: f.forWhom.value.trim(), topic: f.topic.value.trim(), sub: true, deleted: false });
+      put(r).then(() => { selected = r.id; renderWeek(); });
+    }, isNew ? 'Eintragen' : 'Speichern');
+}
+function renderWeekGridOnly() { const keep = document.activeElement && document.activeElement.id; renderWeek(); if (keep && $('#' + keep)) $('#' + keep).focus(); }
+async function moveToNext(l, nxt) {
+  const src = ensureLesson(l), dst = ensureLesson(nxt);
+  const before = { src: { ...src }, dst: { ...dst } };
+  const movedTodos = todosOfLesson(l.id).filter(t => !t.done), movedFiles = filesOfLesson(l.id);
+  dst.topic = [src.topic, dst.topic].filter(Boolean).join(' · ');
+  src.topic = ''; await put(src); await put(dst);
+  for (const t of movedTodos) { t.lessonId = dst.id; t.due = dst.date; await put(t); }
+  for (const f of movedFiles) { f.lessonId = dst.id; await put(f); }
+  selected = dst.id; weekStart = monday(parse(dst.date)); renderWeek();
+  toast('In die Stunde am ' + fmtDay(dst.date) + ' verschoben', async () => {
+    Object.assign(src, before.src); Object.assign(dst, before.dst); await put(src); await put(dst);
+    for (const t of movedTodos) { t.lessonId = l.id; t.due = l.date; await put(t); }
+    for (const f of movedFiles) { f.lessonId = l.id; await put(f); }
+    selected = l.id; weekStart = monday(parse(l.date)); renderWeek();
+  });
+}
+function shiftWeek(n) { weekStart = addDays(weekStart, 7 * n); selected = null; renderWeek(); }
+
+/* Druck / PDF der Wochenübersicht */
+function printWeek() {
+  const days = [0, 1, 2, 3, 4].map(i => iso(addDays(weekStart, i)));
+  let h = '<div class="pr-head"><div><span class="eyebrow">KW ' + isoWeek(weekStart) + ' · Schuljahr ' + esc(S.yearLabel) + '</span><h1>' + esc($('#wkTitle').textContent) + '</h1></div><span class="stamp">Travel Log · Unterricht</span></div>';
+  h += '<div class="pr-grid"><div></div>' + days.map((d, i) => '<div class="gh">' + DAYS_LONG[i] + ' <small>' + fmtShort(d) + '</small></div>').join('');
+  S.periods.forEach((p, r) => {
+    h += '<div class="time"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '–' + esc(p[1]) + '</div>';
+    days.forEach(d => {
+      const hol = holidayOn(d); if (hol) { h += '<div class="pr-c hol">' + (r === 0 ? esc(hol.name) : '') + '</div>'; return; }
+      const l = lessonAt(d, r); if (!l) { h += '<div class="pr-c"></div>'; return; }
+      const td = todosOfLesson(l.id);
+      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · fällt aus' : '') + '</div>' + esc(l.topic) +
+        (td.length ? '<ul>' + td.map(t => '<li>' + (t.done ? '☑ ' : '☐ ') + esc(t.title) + '</li>').join('') + '</ul>' : '') + '</div>';
+    });
+  });
+  h += '</div>';
+  const open = all('todo').filter(t => !t.done && !t.lessonId && (!t.due || t.due <= days[4]));
+  if (open.length) h += '<div class="pr-todos"><h3>Offene To-dos</h3>' + open.map(t => '<div>☐ ' + esc(t.title) + (t.due ? ' <small>(' + fmtShort(t.due) + ')</small>' : '') + '</div>').join('') + '</div>';
+  const pa = $('#printarea'); pa.innerHTML = h;
+  window.print();
+}
+
+/* ---------- Heute ---------- */
+function renderToday() {
+  const el = $('#v-heute'); const td = todayIso();
+  let day = td, lessons = lessonsOfDay(td), label = 'Heute';
+  if (!lessons.length) { for (const d of schoolDaysFrom(iso(addDays(new Date(), 1)))) { const ls = lessonsOfDay(d); if (ls.length) { day = d; lessons = ls; label = 'Nächster Schultag'; break; } } }
+  const hol = holidayOn(td); const dd = parse(day);
+  const dueTodos = all('todo').filter(t => !t.done && (t.star || (t.due && t.due <= day))).sort((a, b) => (a.due || '9').localeCompare(b.due || '9')).slice(0, 12);
+  const nextDays = [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()];
+  const files = all('file').filter(f => !f.distributed && (!f.lessonId || nextDays.includes((R.get(f.lessonId) || {}).date) || ((R.get(f.lessonId) || {}).date || '') < td));
+  const exams = []; let n = 0; for (const d of schoolDaysFrom(td)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.length + ' Stunden</span></div>' +
+    '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
+    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (l.sub ? '<span class="stamp">Vertretung</span> ' : '') + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
+    (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
+    '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || '<p class="empty">Nichts Dringendes.</p>') +
+    '<div class="addline"><input class="t" id="hTodo" placeholder="To-do für heute …"><button class="btn" id="hTodoAdd">+</button></div></div>' +
+    '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>').join('') || '<p class="empty">Alles verteilt.</p>') + '</div></div></div>';
+  el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => { selected = r.dataset.goto; weekStart = monday(parse(r.dataset.goto.slice(2, 12))); go('woche'); });
+  bindTodoEvents(el);
+  el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
+  el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(render); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(render); }); });
+  const ha = () => { const v = $('#hTodo').value.trim(); if (!v) return; put({ id: uid(), type: 'todo', title: v, done: false, due: day }).then(render); };
+  $('#hTodoAdd').onclick = ha; $('#hTodo').onkeydown = e => { if (e.key === 'Enter') ha(); };
+}
+
+/* ---------- Dateien ---------- */
+let pendingFileCtx = null;
+function pickFiles(ctx = {}) { pendingFileCtx = ctx; $('#filePick').value = ''; $('#filePick').click(); }
+async function addFiles(list, ctx = {}) {
+  const files = [...list].filter(f => /pdf|image/.test(f.type) || /\.(pdf|png|jpe?g|heic|gif|webp)$/i.test(f.name));
+  if (!files.length) { toast('Nur PDF und Bilder möglich'); return; }
+  const lessons = upcomingLessonsOf(ctx.cls || '', 14);
+  if (ctx.lesson && !lessons.find(l => l.id === ctx.lesson.id)) lessons.unshift(ctx.lesson);
+  dialog('<h2>' + (files.length === 1 ? esc(files[0].name) : files.length + ' Dateien') + '</h2>' +
+    '<label class="f">Klasse</label><select class="t" name="cls" id="afCls">' + clsOptions(ctx.cls) + '</select>' +
+    '<label class="f">Für Stunde (optional)</label><select class="t" name="lesson" id="afLes"></select>' +
+    '<label class="f">Verteilen als</label><div class="row"><label><input type="radio" name="mode" value="copy" checked> Kopien</label><label><input type="radio" name="mode" value="airdrop"> AirDrop</label><input class="t" type="number" name="copies" id="afCopies" min="0" style="width:90px" value="' + (ctx.cls ? cls(ctx.cls).size : 28) + '"></div>',
+    async f => {
+      const lid = f.lesson.value;
+      if (lid) { const l = lessonFromId(lid); if (l) await put(ensureLesson(l)); }
+      for (const file of files) {
+        const id = uid(); await putBlob(id, file);
+        await put({ id, type: 'file', name: file.name, mime: file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/*'), size: file.size, cls: f.cls.value, lessonId: lid, mode: f.mode.value, copies: +f.copies.value || 0, distributed: false, addedAt: Date.now() });
+      }
+      toast(files.length === 1 ? 'Datei gespeichert' : files.length + ' Dateien gespeichert'); render();
+    }, 'Hinzufügen');
+  const fillLessons = () => { const c = $('#afCls').value; const ls = upcomingLessonsOf(c, 14); if (ctx.lesson && (!c || ctx.lesson.cls === c) && !ls.find(l => l.id === ctx.lesson.id)) ls.unshift(ctx.lesson); $('#afLes').innerHTML = '<option value="">keine Stunde</option>' + ls.map(l => '<option value="' + esc(l.id) + '"' + (ctx.lessonId === l.id ? ' selected' : '') + '>' + esc(lessonLabel(l)) + (l.topic ? ' · ' + esc(l.topic) : '') + '</option>').join(''); if (c) $('#afCopies').value = cls(c).size; };
+  $('#afCls').onchange = fillLessons; fillLessons();
+}
+async function shareFile(f) {
+  if (!f) return; const blob = await getBlob(f.id); if (!blob) { toast('Datei fehlt auf diesem Gerät – bitte abgleichen'); return; }
+  const file = new File([blob], f.name, { type: f.mime || blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: f.name }); } catch (e) { if (e.name !== 'AbortError') openBlob(blob); } }
+  else openBlob(blob, f.name);
+}
+function openBlob(blob, name) { const u = URL.createObjectURL(blob); const w = window.open(u, '_blank'); if (!w) { const a = document.createElement('a'); a.href = u; a.download = name || 'datei'; a.click(); } setTimeout(() => URL.revokeObjectURL(u), 60000); }
+function renderFiles() {
+  const el = $('#v-dateien');
+  let list = all('file').sort((a, b) => { const la = R.get(a.lessonId), lb = R.get(b.lessonId); return ((la && la.date) || '9').localeCompare((lb && lb.date) || '9') || b.addedAt - a.addedAt; });
+  list = list.filter(f => ui.fileFilter === 'alle' || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
+  if (ui.fileCls) list = list.filter(f => f.cls === ui.fileCls);
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div><button class="btn" id="fAdd">+ Datei hinzufügen</button></div>' +
+    '<div class="drop" id="fDrop">PDF oder Bild hierher ziehen oder tippen, um Dateien auszuwählen</div>' +
+    '<div class="row" style="margin-bottom:10px"><div class="seg">' + [['offen', 'Offen'], ['verteilt', 'Verteilt'], ['alle', 'Alle']].map(([k, n]) => '<button data-ff="' + k + '"' + (ui.fileFilter === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
+    clsChips(ui.fileCls, 'fcls') +
+    (list.length ? '<table class="ftable"><tr><th>Datei</th><th>Klasse</th><th>Stunde</th><th>Kopien</th><th>Erledigt</th><th></th></tr>' + list.map(f => {
+      const l = f.lessonId ? lessonFromId(f.lessonId) : null;
+      return '<tr class="' + (f.distributed ? 'dist' : '') + '" data-f="' + esc(f.id) + '"><td class="nm"><span class="ext">' + esc(extOf(f.name)) + '</span> ' + esc(f.name) + '</td><td>' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '–') + '</td><td>' + (l ? esc(fmtDay(l.date) + ', ' + (l.p + 1) + '.') : '–') + '</td>' +
+        '<td>' + (f.mode === 'airdrop' ? 'AirDrop' : '<input type="number" min="0" value="' + (+f.copies || 0) + '" data-copies aria-label="Kopien">') + '</td>' +
+        '<td><input type="checkbox" data-distcb' + (f.distributed ? ' checked' : '') + ' style="width:21px;height:21px;accent-color:var(--bus)" aria-label="verteilt"></td>' +
+        '<td class="row" style="flex-wrap:nowrap"><button class="btn ghost small" data-open>Ansehen</button><button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
+    }).join('') + '</table>' : '<p class="empty">' + (ui.fileFilter === 'offen' ? 'Nichts zu kopieren oder zu verteilen.' : 'Keine Dateien.') + '</p>') +
+    '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>';
+  $('#fAdd').onclick = () => pickFiles({ cls: ui.fileCls });
+  const drop = $('#fDrop'); drop.onclick = () => pickFiles({ cls: ui.fileCls });
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files, { cls: ui.fileCls }); };
+  el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; render(); });
+  el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
+  el.querySelectorAll('tr[data-f]').forEach(tr => {
+    const f = R.get(tr.dataset.f);
+    const c = tr.querySelector('[data-copies]'); if (c) c.onchange = () => { f.copies = +c.value || 0; put(f); };
+    tr.querySelector('[data-distcb]').onchange = e => { f.distributed = e.target.checked; put(f).then(render); };
+    tr.querySelector('[data-sh]').onclick = () => shareFile(f);
+    tr.querySelector('[data-open]').onclick = async () => { const b = await getBlob(f.id); b ? openBlob(b, f.name) : toast('Datei fehlt auf diesem Gerät'); };
+    tr.querySelector('[data-del]').onclick = () => { del(f).then(render); toast('Datei gelöscht', () => { f.deleted = false; put(f).then(render); }); setTimeout(() => { if (R.get(f.id)?.deleted) delBlob(f.id); }, 7000); };
+  });
+}
+
+/* ---------- Tools ---------- */
+function renderTools() {
+  const el = $('#v-tools'); const tools = all('tool').sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Werkzeugkoffer</span><h1>Tools</h1></div><button class="btn" id="tAdd">+ Tool hinzufügen</button></div>' +
+    '<div class="tiles">' + tools.map(t => '<div class="tile" role="button" tabindex="0" data-t="' + esc(t.id) + '"><button class="ed" data-ted="' + esc(t.id) + '" aria-label="bearbeiten">✎</button><span class="tt">' + esc(t.name) + '</span><span class="td">' + esc(t.desc || '') + '</span><span class="tg">' + ((t.classes || []).map(c => esc(cls(c).name)).join(' · ') || 'alle') + '</span></div>').join('') +
+    '<button class="tile add" id="tAdd2">+ Tool hinzufügen<br><small>HTML-Datei auswählen</small></button></div>' +
+    (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
+  $('#tAdd').onclick = $('#tAdd2').onclick = () => { $('#toolPick').value = ''; $('#toolPick').click(); };
+  el.querySelectorAll('[data-t]').forEach(t => { t.onclick = e => { if (e.target.closest('[data-ted]')) return; openTool(R.get(t.dataset.t)); }; t.onkeydown = e => { if (e.key === 'Enter') t.click(); }; });
+  el.querySelectorAll('[data-ted]').forEach(b => b.onclick = () => editTool(R.get(b.dataset.ted)));
+}
+async function addTools(list) {
+  let n = 0;
+  for (const file of list) {
+    if (!/\.html?$/i.test(file.name)) continue;
+    const def = DEFAULT_TOOLS.find(d => d.file.toLowerCase().replace(/[\s_]/g, '') === file.name.toLowerCase().replace(/[\s_]/g, '').replace(/^[0-9a-f]{8}-/, ''));
+    let name = def ? def.name : file.name.replace(/\.html?$/i, '').replace(/[_-]+/g, ' ');
+    if (!def) { const txt = await file.slice(0, 4000).text(); const m = /<title>([^<]{1,80})<\/title>/i.exec(txt); if (m) name = m[1].trim(); }
+    const exist = all('tool').find(t => t.name === name);
+    const id = exist ? exist.id : uid();
+    await putBlob(id, new Blob([await file.arrayBuffer()], { type: 'text/html' }));
+    await put({ ...(exist || {}), id, type: 'tool', name, desc: exist ? exist.desc : (def ? def.desc : ''), classes: exist ? exist.classes : (def ? def.classes : []), order: exist ? exist.order : (def ? DEFAULT_TOOLS.indexOf(def) : 50), file: file.name, blobAt: Date.now() });
+    n++;
+  }
+  toast(n ? n + (n === 1 ? ' Tool gespeichert' : ' Tools gespeichert') : 'Bitte HTML-Dateien wählen'); render();
+}
+function editTool(t) {
+  dialog('<h2>Tool bearbeiten</h2><label class="f">Name</label><input class="t" name="name" required value="' + esc(t.name) + '">' +
+    '<label class="f">Beschreibung</label><input class="t" name="desc" value="' + esc(t.desc || '') + '">' +
+    '<label class="f">In den Stunden dieser Klassen anzeigen</label><div class="row">' + S.classes.map(c => '<label style="font-family:var(--f-mono);font-weight:700;color:' + esc(c.color) + '"><input type="checkbox" name="c_' + esc(c.id) + '"' + ((t.classes || []).includes(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') + '</div>' +
+    '<div class="row" style="margin-top:14px"><button type="button" class="btn ghost small" id="tReplace">Neue Version laden …</button><button type="button" class="btn danger small" id="tDel">Tool entfernen</button></div>',
+    f => { t.name = f.name.value.trim() || t.name; t.desc = f.desc.value.trim(); t.classes = S.classes.filter(c => f['c_' + c.id].checked).map(c => c.id); put(t).then(render); });
+  $('#tDel').onclick = () => { del(t).then(() => { delBlob(t.id); render(); }); $('#dlg').close(); toast('Tool entfernt'); };
+  $('#tReplace').onclick = () => { $('#dlg').close(); const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.html,.htm'; inp.onchange = async () => { const file = inp.files[0]; if (!file) return; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); toast('Neue Version gespeichert'); }; inp.click(); };
+}
+let toolUrl = null;
+async function openTool(t) {
+  if (!t) return; const blob = await getBlob(t.id); if (!blob) { toast('Tool fehlt auf diesem Gerät – bitte abgleichen'); return; }
+  if (toolUrl) URL.revokeObjectURL(toolUrl);
+  toolUrl = URL.createObjectURL(blob);
+  $('#tfTitle').textContent = t.name; $('#tfFrame').src = toolUrl; $('#toolframe').hidden = false;
+}
+function closeTool() { $('#toolframe').hidden = true; $('#tfFrame').src = 'about:blank'; }
+
+/* ---------- Abgleich (Sync-Datei) ---------- */
+const blobToDataURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+const dataURLToBlob = async u => (await fetch(u)).blob();
+function deviceName() { return localStorage.getItem('tl-device') || (/iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Gerät'); }
+async function buildSyncFile() {
+  const recs = [...R.values()];
+  const keys = await idbKeys('blobs'); const blobs = {};
+  for (const k of keys) {
+    const r = R.get(k); if (!r || r.deleted) continue;
+    if (r.type === 'tool' && !S.syncWithTools) continue;
+    blobs[k] = await blobToDataURL(await getBlob(k));
+  }
+  const data = { app: 'tl-unterricht', version: APP_VERSION, exportedAt: new Date().toISOString(), device: deviceName(), records: recs, blobs };
+  const d = new Date(); const name = 'Unterricht-Sync_' + iso(d) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + deviceName().normalize('NFD').replace(/[^\w-]/g, '') + '.json';
+  return new File([JSON.stringify(data)], name, { type: 'application/json' });
+}
+async function exportShare() {
+  toast('Sync-Datei wird erstellt …'); const file = await buildSyncFile();
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Unterricht-Sync' }); markExported(); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); } }
+  else { downloadFile(file); markExported(); }
+}
+async function exportSaveAs() {
+  const file = await buildSyncFile();
+  if (window.showSaveFilePicker) {
+    try { const h = await showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Sync-Datei (JSON)', accept: { 'application/json': ['.json'] } }] }); const w = await h.createWritable(); await w.write(file); await w.close(); markExported(); toast('Gespeichert'); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); }
+  } else if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); markExported(); } catch (e) { } } // iPad: „In Dateien sichern“
+  else { downloadFile(file); markExported(); }
+}
+function downloadFile(file) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 30000); }
+function markExported() { localStorage.setItem('tl-lastexport', Date.now()); renderSyncInfo(); }
+async function importSync(file) {
+  let data; try { data = JSON.parse(await file.text()); } catch (e) { toast('Datei ist keine gültige Sync-Datei'); return; }
+  if (data.app !== 'tl-unterricht' || !Array.isArray(data.records)) { toast('Das ist keine Sync-Datei dieser App'); return; }
+  let neu = 0, upd = 0, kept = 0;
+  for (const r of data.records) {
+    const mine = R.get(r.id);
+    if (!mine) { neu++; } else if ((r.updatedAt || 0) > (mine.updatedAt || 0)) { upd++; } else { kept++; continue; }
+    R.set(r.id, r); if (r.type === 'settings') S = r; await tx('records', 'readwrite', s => s.put(r));
+    if (r.deleted) await delBlob(r.id);
+  }
+  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, await dataURLToBlob(u)); }
+  localStorage.setItem('tl-lastsync', Date.now()); localStorage.setItem('tl-lastsync-from', data.device || '');
+  render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert');
+}
+function renderSync() {
+  const el = $('#v-sync'); const le = +localStorage.getItem('tl-lastexport') || 0, ls = +localStorage.getItem('tl-lastsync') || 0;
+  const f = t => t ? new Date(t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie';
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Zoll & Grenze</span><h1>Abgleichen</h1></div></div>' +
+    '<div class="cols"><div class="card"><span class="step">Stop 1 · Auf diesem Gerät (' + esc(deviceName()) + ')</span><h2>Sync-Datei senden</h2>' +
+    '<p style="margin-top:0">Packt alle Stunden, To-dos, Dateien' + (S.syncWithTools ? ' und Tools' : '') + ' in eine Datei. Schick sie per AirDrop an dein anderes Gerät.</p>' +
+    '<div class="row"><button class="btn" id="sShare">Teilen / AirDrop ⇪</button><button class="btn ghost" id="sSave">Speichern unter …</button></div>' +
+    '<label class="chk" style="border:0;margin-top:10px"><input type="checkbox" id="sTools"' + (S.syncWithTools ? ' checked' : '') + '><span class="tx">Tools mitschicken (macht die Datei größer, ca. 3 MB)</span></label>' +
+    '<p class="note">Zuletzt gesendet: ' + f(le) + '</p></div>' +
+    '<div class="card"><span class="step">Stop 2 · Auf dem anderen Gerät</span><h2>Sync-Datei laden</h2>' +
+    '<p style="margin-top:0">Die per AirDrop empfangene Datei liegt in „Dateien“ (iPad/iPhone) oder im Download-Ordner (Mac). Hier auswählen:</p>' +
+    '<button class="btn" id="sLoad">Sync-Datei laden …</button>' +
+    '<p class="note">Zuletzt geladen: ' + f(ls) + (localStorage.getItem('tl-lastsync-from') ? ' (von ' + esc(localStorage.getItem('tl-lastsync-from')) + ')' : '') + '<br>Es wird zusammengeführt, nichts überschrieben: Pro Eintrag gewinnt die neuere Änderung. Auch Gelöschtes kommt mit.</p></div></div>' +
+    '<div class="card"><span class="step">Tipp</span><p style="margin:0">Sende nach dem Abgleich auch in die Gegenrichtung, wenn du auf beiden Geräten etwas geändert hast. Die Sync-Datei ist zugleich deine Datensicherung. Speichere ab und zu eine Kopie mit „Speichern unter …“.</p></div>';
+  $('#sShare').onclick = exportShare; $('#sSave').onclick = exportSaveAs;
+  $('#sLoad').onclick = () => { $('#syncPick').value = ''; $('#syncPick').click(); };
+  $('#sTools').onchange = e => { S.syncWithTools = e.target.checked; put(S).then(render); };
+}
+
+/* ---------- Einstellungen ---------- */
+function renderSettings() {
+  const el = $('#v-settings');
+  const allSubj = [...new Set([...Object.keys(SUBJECTS), ...Object.values(S.slots).map(s => s[1])])];
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Reisepass</span><h1>Einstellungen</h1></div></div>' +
+    '<div class="settings"><div>' +
+    '<div class="card"><span class="step">Dieses Gerät</span><h2>Gerät & Anzeige</h2><label class="f">Gerätename (für den Abgleich)</label><input class="t" id="stDev" value="' + esc(deviceName()) + '">' +
+    '<label class="f">Dunkelmodus</label><div class="seg" id="stTheme">' + [['light', 'Aus'], ['dark', 'An']].map(([k, n]) => '<button data-th="' + k + '"' + ((document.documentElement.dataset.theme || 'light') === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
+    '<div class="card"><span class="step">Klassen</span><h2>Klassen, Farben & Größe</h2><table class="stbl"><tr><th>Klasse</th><th>Farbe</th><th>Schüler</th><th></th></tr>' +
+    S.classes.map((c, i) => '<tr data-ci="' + i + '"><td><input data-k="name" value="' + esc(c.name) + '"></td><td><input type="color" data-k="color" value="' + esc(c.color) + '"></td><td><input type="number" min="0" data-k="size" value="' + (+c.size) + '"></td><td><button class="btn danger small" data-cdel>✕</button></td></tr>').join('') +
+    '</table><button class="btn ghost small" id="stAddCls" style="margin-top:8px">+ Klasse</button></div>' +
+    '<div class="card"><span class="step">Schuljahr</span><h2>Ferien & freie Tage</h2><table class="stbl"><tr><th>Name</th><th>von</th><th>bis</th><th></th></tr>' +
+    S.holidays.map((h, i) => '<tr data-hi="' + i + '"><td><input data-k="name" value="' + esc(h.name) + '"></td><td><input type="date" data-k="from" value="' + esc(h.from) + '"></td><td><input type="date" data-k="to" value="' + esc(h.to) + '"></td><td><button class="btn danger small" data-hdel>✕</button></td></tr>').join('') +
+    '</table><button class="btn ghost small" id="stAddHol" style="margin-top:8px">+ Ferien / freier Tag</button><p class="note">Ferien BW 2026/27 sind eingetragen. Fasching und bewegliche Ferientage legt jede Schule selbst fest: bitte ergänzen.</p></div>' +
+    '</div><div>' +
+    '<div class="card"><span class="step">Stundenplan</span><h2>Reguläre Stunden</h2><div class="ttgrid"><div></div>' + DAYS.map(d => '<div class="h">' + d + '</div>').join('') +
+    S.periods.map((p, r) => '<div class="h" style="text-align:left">' + (r + 1) + '.</div>' + [0, 1, 2, 3, 4].map(d => { const s = S.slots[d + '-' + r] || ['', '']; return '<div class="cellsel" data-slot="' + d + '-' + r + '"><select data-k="c"><option value=""></option>' + S.classes.map(c => '<option' + (s[0] === c.id ? ' selected' : '') + ' value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('') + '</select><input data-k="s" list="subjList" value="' + esc(s[1]) + '" placeholder="Fach"></div>'; }).join('')).join('') +
+    '</div><datalist id="subjList">' + allSubj.map(s => '<option value="' + esc(s) + '">').join('') + '</datalist>' +
+    '<p class="note">Änderungen gelten für alle Wochen ohne eigene Einträge. Bereits befüllte Stunden behalten Klasse und Fach.</p></div>' +
+    '<div class="card"><span class="step">Zeiten</span><h2>Stundenzeiten</h2><table class="stbl"><tr><th>Std</th><th>Beginn</th><th>Ende</th></tr>' +
+    S.periods.map((p, i) => '<tr data-pi="' + i + '"><td>' + (i + 1) + '.</td><td><input data-k="0" value="' + esc(p[0]) + '"></td><td><input data-k="1" value="' + esc(p[1]) + '"></td></tr>').join('') + '</table>' +
+    '<label class="f">Schuljahr (Bezeichnung)</label><input class="t" id="stYear" value="' + esc(S.yearLabel) + '"></div>' +
+    '<div class="card"><span class="step">Datensicherung</span><h2>Daten</h2><p style="margin-top:0;font-size:14px">Alle Daten liegen nur auf diesem Gerät. Speicher: <span id="stQuota">…</span></p><button class="btn danger small" id="stReset">Alle Daten auf diesem Gerät löschen</button></div>' +
+    '<p class="note">Travel Log · Unterricht ' + APP_VERSION + '</p></div></div>';
+  $('#stDev').onchange = e => { localStorage.setItem('tl-device', e.target.value.trim()); renderSyncInfo(); };
+  el.querySelectorAll('[data-th]').forEach(b => b.onclick = () => setTheme(b.dataset.th));
+  const saveS = () => put(S).then(() => { renderBadges(); });
+  el.querySelectorAll('[data-ci]').forEach(tr => { const c = S.classes[+tr.dataset.ci]; tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { c[i.dataset.k] = i.dataset.k === 'size' ? +i.value : i.value; saveS(); }); tr.querySelector('[data-cdel]').onclick = () => { if (confirmText('Klasse ' + c.name + ' entfernen?')) { S.classes.splice(+tr.dataset.ci, 1); saveS().then(render); } }; });
+  $('#stAddCls').onclick = () => { S.classes.push({ id: uid(), name: 'neu', color: '#4a5a6a', size: 28 }); saveS().then(render); };
+  el.querySelectorAll('[data-hi]').forEach(tr => { const h = S.holidays[+tr.dataset.hi]; tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { h[i.dataset.k] = i.value; if (i.dataset.k === 'from' && (!h.to || h.to < h.from)) h.to = h.from; saveS().then(render); }); tr.querySelector('[data-hdel]').onclick = () => { S.holidays.splice(+tr.dataset.hi, 1); saveS().then(render); }; });
+  $('#stAddHol').onclick = () => { S.holidays.push({ name: 'Frei', from: todayIso(), to: todayIso() }); saveS().then(render); };
+  el.querySelectorAll('[data-slot]').forEach(cs => { const k = cs.dataset.slot; const up = () => { const c = cs.querySelector('[data-k=c]').value, s = cs.querySelector('[data-k=s]').value.trim(); if (c) S.slots[k] = [c, s || 'E']; else delete S.slots[k]; saveS(); }; cs.querySelectorAll('select,input').forEach(i => i.onchange = up); });
+  el.querySelectorAll('[data-pi]').forEach(tr => tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { S.periods[+tr.dataset.pi][+i.dataset.k] = i.value.trim(); saveS(); }));
+  $('#stYear').onchange = e => { S.yearLabel = e.target.value.trim(); saveS().then(render); };
+  $('#stReset').onclick = async () => { if (!confirmText('Wirklich ALLE Daten auf diesem Gerät löschen? Vorher eine Sync-Datei speichern!')) return; db.close(); indexedDB.deleteDatabase(DB_NAME); localStorage.clear(); location.reload(); };
+  if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { $('#stQuota').textContent = (e.usage / 1048576).toFixed(1) + ' MB belegt'; });
+}
+const confirmText = t => window.confirm(t);
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('tl-theme', t); if (view === 'settings') render(); }
+
+/* ---------- Start ---------- */
+async function init() {
+  db = await openDB();
+  for (const r of await idbGetAll('records')) R.set(r.id, r);
+  S = R.get('settings');
+  if (!S) { S = defaultSettings(); await tx('records', 'readwrite', s => s.put(S)); R.set('settings', S); }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
+  // Navigation
+  document.querySelectorAll('#nav button[data-v]').forEach(b => b.onclick = () => go(b.dataset.v));
+  $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  $('#wkPrev').onclick = () => shiftWeek(-1); $('#wkNext').onclick = () => shiftWeek(1);
+  $('#wkToday').onclick = () => { weekStart = monday(new Date()); selected = null; renderWeek(); };
+  $('#wkPrint').onclick = printWeek;
+  $('#grid').addEventListener('click', e => { const fc = e.target.closest('[data-free]'); if (fc) { const [d, p] = fc.dataset.free.split(':'); editSub(d, +p); return; } const b = e.target.closest('.les'); if (!b) return; selected = b.dataset.l; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); renderDetail(lessonFromId(selected)); if (innerWidth <= 820) $('#detail').scrollIntoView({ behavior: 'smooth' }); });
+  // Wischen
+  let sx = null, sy = 0; const g = $('#grid');
+  g.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  g.addEventListener('touchend', e => { if (sx === null) return; const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null; if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) shiftWeek(dx < 0 ? 1 : -1); }, { passive: true });
+  document.addEventListener('keydown', e => { if (view !== 'woche' || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'ArrowLeft') shiftWeek(-1); if (e.key === 'ArrowRight') shiftWeek(1); });
+  // Dateien / Tools / Sync
+  $('#filePick').onchange = e => { if (e.target.files.length) addFiles(e.target.files, pendingFileCtx || {}); };
+  $('#toolPick').onchange = e => { if (e.target.files.length) addTools(e.target.files); };
+  $('#syncPick').onchange = e => { if (e.target.files[0]) importSync(e.target.files[0]); };
+  $('#tfBack').onclick = closeTool;
+  $('#tfNew').onclick = () => { if (toolUrl) window.open(toolUrl, '_blank'); };
+  // Wochenende: nächste Woche zeigen
+  const wd = (new Date().getDay() + 6) % 7; if (wd >= 5) weekStart = addDays(monday(new Date()), 7);
+  go(localStorage.getItem('tl-view') || 'heute');
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => { });
+}
+init().catch(e => { document.body.innerHTML = '<p style="padding:20px;font-family:monospace">Fehler beim Start: ' + esc(e.message) + '</p>'; });
