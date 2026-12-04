@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.2.1';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -252,10 +252,10 @@ function renderWeek() {
       const hol = holidayOn(d);
       if (hol) { h += '<div class="cell hol">' + (r === 0 || r === 3 ? esc(hol.name) : '') + '</div>'; return; }
       const l = lessonAt(d, r);
-      if (!l) { h += '<div class="cell" data-free="' + d + ':' + r + '"></div>'; return; }
+      if (!l) { h += '<button class="cell free" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
       const nt = todosOfLesson(l.id).filter(t => !t.done).length, nf = filesOfLesson(l.id).length;
-      h += '<button class="les st-' + esc(l.status || 'geplant') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '">' +
-        '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + '</span>' +
+      h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (selected === l.id ? ' sel' : '') + '" data-l="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '">' +
+        '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '<span class="topic ph">Thema eintragen …</span>') +
         '<span class="meta">' + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + '</span></button>';
     });
@@ -275,18 +275,18 @@ function defaultSelection(days) {
 function renderDetail(l) {
   const el = $('#detail'); el.style.setProperty('--c', color(l.cls));
   const p = S.periods[l.p], todos = todosOfLesson(l.id), files = filesOfLesson(l.id), last = lastWithTopic(l), nxt = nextLessonOf(l);
-  const tools = all('tool').filter(t => (t.classes || []).includes(l.cls));
+  const tools = l.sub ? [] : all('tool').filter(t => (t.classes || []).includes(l.cls));
   el.innerHTML = '<span class="step">' + fmtDay(l.date) + ' · ' + (l.p + 1) + '. Stunde · ' + esc(p[0]) + '–' + esc(p[1]) + '</span>' +
-    '<div class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(subjName(l.subj)) + '</div>' +
+    '<div class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + '</div>' + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') +
     '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd">+</button></div>' +
     '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
     '<button class="btn ghost small" id="dFileAdd" style="margin-top:6px">+ Datei</button>' +
-    '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
-    (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>') +
+    (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
+    (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>')) +
     '<label class="f">Status</label><div class="seg" id="dStatus">' + ['geplant', 'gehalten', 'ausgefallen'].map(s => '<button data-s="' + s + '"' + ((l.status || 'geplant') === s ? ' aria-pressed="true"' : '') + '>' + s + '</button>').join('') + '</div>' +
-    '<div class="actions">' + (nxt ? '<button class="btn ghost" id="dMove">→ In nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '') +
+    '<div class="actions">' + (l.sub ? '<button class="btn ghost" id="dSubEdit">Vertretung bearbeiten</button><button class="btn danger" id="dSubDel">Vertretung entfernen</button>' : '') + (nxt && !l.sub ? '<button class="btn ghost" id="dMove">→ In nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '') +
     '<button class="btn ghost" id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : 'Test / Klassenarbeit markieren') + '</button>' +
     tools.map(t => '<button class="btn ghost" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>';
   const save = async (fn) => { const rec = ensureLesson(l); fn(rec); await put(rec); };
@@ -306,6 +306,26 @@ function renderDetail(l) {
       f => { save(r => r.exam = f.k.value).then(renderWeek); }, 'Markieren');
   };
   el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openTool(R.get(b.dataset.tool)));
+  if (l.sub) {
+    $('#dSubEdit').onclick = () => editSub(l.date, l.p, R.get(l.id));
+    $('#dSubDel').onclick = async () => { const rec = R.get(l.id); const lt = todosOfLesson(l.id); await del(rec); selected = null; renderWeek(); toast('Vertretung entfernt', async () => { rec.deleted = false; await put(rec); selected = rec.id; renderWeek(); }); };
+  }
+}
+/* Vertretungsstunde in einer freien Stunde */
+function editSub(dIso, p, rec) {
+  const isNew = !rec;
+  dialog('<h2>' + (isNew ? 'Vertretung eintragen' : 'Vertretung bearbeiten') + '</h2><span class="step">' + fmtDay(dIso) + ' · ' + (p + 1) + '. Stunde · ' + esc(S.periods[p][0]) + '–' + esc(S.periods[p][1]) + '</span>' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Klasse</label><input class="t" name="cls" required list="subCls" value="' + esc(rec ? rec.cls : '') + '" placeholder="z. B. 9a"><datalist id="subCls">' + S.classes.map(c => '<option value="' + esc(c.name) + '">').join('') + '</datalist></div>' +
+    '<div style="flex:1"><label class="f">Fach</label><input class="t" name="subj" value="' + esc(rec ? rec.subj : '') + '" placeholder="z. B. M"></div></div>' +
+    '<label class="f">Für wen (optional)</label><input class="t" name="forWhom" value="' + esc(rec ? rec.forWhom || '' : '') + '" placeholder="Kürzel der Lehrkraft">' +
+    '<label class="f">Grobthema / Auftrag</label><input class="t" name="topic" value="' + esc(rec ? rec.topic : '') + '" placeholder="z. B. Arbeitsblatt S. 34">',
+    f => {
+      const name = f.cls.value.trim(); if (!name) return false;
+      const own = S.classes.find(c => c.name.toLowerCase() === name.toLowerCase());
+      const r = rec || { id: lessonId(dIso, p), type: 'lesson', date: dIso, p, status: 'geplant', exam: '' };
+      Object.assign(r, { cls: own ? own.id : name, subj: f.subj.value.trim(), forWhom: f.forWhom.value.trim(), topic: f.topic.value.trim(), sub: true, deleted: false });
+      put(r).then(() => { selected = r.id; renderWeek(); });
+    }, isNew ? 'Eintragen' : 'Speichern');
 }
 function renderWeekGridOnly() { const keep = document.activeElement && document.activeElement.id; renderWeek(); if (keep && $('#' + keep)) $('#' + keep).focus(); }
 async function moveToNext(l, nxt) {
@@ -337,7 +357,7 @@ function printWeek() {
       const hol = holidayOn(d); if (hol) { h += '<div class="pr-c hol">' + (r === 0 ? esc(hol.name) : '') + '</div>'; return; }
       const l = lessonAt(d, r); if (!l) { h += '<div class="pr-c"></div>'; return; }
       const td = todosOfLesson(l.id);
-      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · fällt aus' : '') + '</div>' + esc(l.topic) +
+      h += '<div class="pr-c l" style="--c:' + esc(color(l.cls)) + '"><div class="cls">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + (l.sub ? ' · Vertretung' : '') + (l.exam ? ' · ' + esc(l.exam) : '') + (l.status === 'ausgefallen' ? ' · fällt aus' : '') + '</div>' + esc(l.topic) +
         (td.length ? '<ul>' + td.map(t => '<li>' + (t.done ? '☑ ' : '☐ ') + esc(t.title) + '</li>').join('') + '</ul>' : '') + '</div>';
     });
   });
@@ -360,7 +380,7 @@ function renderToday() {
   const exams = []; let n = 0; for (const d of schoolDaysFrom(td)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div><span class="stamp">' + lessons.length + ' Stunden</span></div>' +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
-    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
+    (lessons.map(l => { const nt = todosOfLesson(l.id).filter(t => !t.done).length; return '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + (l.p + 1) + '.</b>' + esc(S.periods[l.p][0]) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (l.sub ? '<span class="stamp">Vertretung</span> ' : '') + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>'; }).join('') || '<p class="empty">Kein Unterricht.</p>') + '</div>' +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || '<p class="empty">Nichts Dringendes.</p>') +
     '<div class="addline"><input class="t" id="hTodo" placeholder="To-do für heute …"><button class="btn" id="hTodoAdd">+</button></div></div>' +
@@ -597,7 +617,7 @@ async function init() {
   $('#wkPrev').onclick = () => shiftWeek(-1); $('#wkNext').onclick = () => shiftWeek(1);
   $('#wkToday').onclick = () => { weekStart = monday(new Date()); selected = null; renderWeek(); };
   $('#wkPrint').onclick = printWeek;
-  $('#grid').addEventListener('click', e => { const b = e.target.closest('.les'); if (!b) return; selected = b.dataset.l; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); renderDetail(lessonFromId(selected)); if (innerWidth <= 820) $('#detail').scrollIntoView({ behavior: 'smooth' }); });
+  $('#grid').addEventListener('click', e => { const fc = e.target.closest('[data-free]'); if (fc) { const [d, p] = fc.dataset.free.split(':'); editSub(d, +p); return; } const b = e.target.closest('.les'); if (!b) return; selected = b.dataset.l; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); renderDetail(lessonFromId(selected)); if (innerWidth <= 820) $('#detail').scrollIntoView({ behavior: 'smooth' }); });
   // Wischen
   let sx = null, sy = 0; const g = $('#grid');
   g.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
@@ -612,6 +632,10 @@ async function init() {
   // Wochenende: nächste Woche zeigen
   const wd = (new Date().getDay() + 6) % 7; if (wd >= 5) weekStart = addDays(monday(new Date()), 7);
   go(localStorage.getItem('tl-view') || 'heute');
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    const hadCtrl = !!navigator.serviceWorker.controller; let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { });
+  }
 }
 init().catch(e => { document.body.innerHTML = '<p style="padding:20px;font-family:monospace">Fehler beim Start: ' + esc(e.message) + '</p>'; });
