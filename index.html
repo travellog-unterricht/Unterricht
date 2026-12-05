@@ -18,18 +18,21 @@
 </head>
 <body>
 <nav id="nav">
-  <div class="brand">Travel Log · Unterricht<b id="brandYear">Schuljahr</b></div>
+  <div class="brand"><span class="bt">Travel Log</span><b>Unterricht</b><small id="brandDate"></small></div>
   <div class="brandline"></div>
-  <button data-v="heute"><span class="ic">☀︎</span><span class="lbl2">Heute</span></button>
-  <button data-v="woche"><span class="ic">▦</span><span class="lbl2">Woche</span></button>
-  <button data-v="todo"><span class="ic">✓</span><span class="lbl2">To-dos</span><span class="badge" id="bTodo"></span></button>
-  <button data-v="dateien"><span class="ic">⎘</span><span class="lbl2">Dateien</span><span class="badge" id="bFiles"></span></button>
-  <button data-v="tools"><span class="ic">✎</span><span class="lbl2">Tools</span></button>
+  <button data-v="heute" title="Heute"><span class="ic">☀︎</span><span class="lbl2">Heute</span></button>
+  <button data-v="woche" title="Woche"><span class="ic">▦</span><span class="lbl2">Woche</span></button>
+  <button data-v="todo" title="To-dos"><span class="ic">✓</span><span class="lbl2">To-dos</span><span class="badge" id="bTodo"></span></button>
+  <button data-v="dateien" title="Dateien"><span class="ic">⎘</span><span class="lbl2">Dateien</span><span class="badge" id="bFiles"></span></button>
+  <button data-v="tools" title="Tools"><span class="ic">✎</span><span class="lbl2">Tools</span></button>
   <div class="spacer"></div>
-  <button id="themeBtn"><span class="ic">◐</span><span class="lbl2">Dunkelmodus</span></button>
-  <button data-v="sync"><span class="ic">⇅</span><span class="lbl2">Abgleichen</span></button>
-  <button data-v="settings"><span class="ic">⚙︎</span><span class="lbl2">Einstellungen</span></button>
   <div class="syncinfo" id="syncInfo"></div>
+  <div class="navicons">
+    <button id="themeBtn" title="Dunkelmodus" aria-label="Dunkelmodus"><span class="ic">◐</span></button>
+    <button data-v="sync" title="Abgleichen" aria-label="Abgleichen"><span class="ic">⇅</span></button>
+    <button data-v="settings" title="Einstellungen" aria-label="Einstellungen"><span class="ic">⚙︎</span></button>
+    <button id="navToggle" title="Leiste ein-/ausklappen" aria-label="Leiste ein- oder ausklappen"><span class="ic">«</span></button>
+  </div>
 </nav>
 
 <main id="main">

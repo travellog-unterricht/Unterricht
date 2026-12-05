@@ -220,3 +220,83 @@ label.btn{display:inline-block}
 #detail .closebtn{position:absolute;top:8px;right:8px;background:none;border:1.5px solid var(--line);border-radius:50%;width:30px;height:30px;font-size:15px;line-height:1;color:var(--muted);display:flex;align-items:center;justify-content:center;padding:0}
 #detail .closebtn:hover{color:var(--ink);border-color:var(--ink)}
 #detail > .step:first-of-type{padding-right:34px}
+
+/* ===== 1.7 Layout-Überarbeitung ===== */
+:root{--margin:rgba(168,50,45,.28);--tint:9%}
+:root[data-theme="dark"]{--margin:rgba(226,103,94,.32);--tint:16%}
+/* 4 Travel-Log-Linien: blauer Strich unter Titeln, roter Heftrand links */
+.head{border-bottom:2px solid var(--bus)}
+main{background-image:linear-gradient(90deg,transparent 8px,var(--margin) 8px,var(--margin) 9.5px,transparent 9.5px);background-attachment:local}
+/* 6 Seitenleiste */
+.brand{display:flex;flex-direction:column;gap:1px}
+.brand .bt{font-size:.68rem}
+.brand b{font-size:1.15rem;margin-top:0;white-space:nowrap}
+.brand small{font-family:var(--f-body);font-size:12.5px;letter-spacing:0;text-transform:none;color:var(--muted);font-weight:400;margin-top:3px}
+.navicons{display:flex;gap:4px;padding:8px 4px 0;border-top:1px dashed var(--line);margin-top:6px}
+#nav .navicons button{flex:1;justify-content:center;padding:10px 0}
+#nav .navicons button .ic{width:auto;font-size:17px}
+.syncinfo{border-top:0}
+body.navcol #nav{width:66px;padding-left:6px;padding-right:6px}
+body.navcol #nav .lbl2,body.navcol .brand,body.navcol .brandline,body.navcol .syncinfo{display:none}
+body.navcol #nav button{justify-content:center;padding:12px 0;position:relative}
+body.navcol #nav .badge{position:absolute;top:3px;right:3px;font-size:10px;min-width:16px;padding:0 3px;background:var(--surface2)}
+body.navcol .navicons{flex-direction:column;border-top:0}
+body.navcol #navToggle .ic{transform:scaleX(-1)}
+/* 2 Klassenfarbe als zarter Hintergrund */
+.les{background:color-mix(in srgb,var(--c) var(--tint),var(--surface))}
+.les.sel{background:color-mix(in srgb,var(--c) calc(var(--tint) + 9%),var(--surface))}
+.les.sub{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--c) var(--tint),var(--surface)) 0 10px,var(--surface) 10px 20px)}
+/* 3 „Jetzt“ */
+.todaycol{background:color-mix(in srgb,var(--shield) 6%,transparent);border-radius:var(--r);margin:-3px -2px;pointer-events:none}
+.les.now{outline:2.5px solid var(--shield);outline-offset:1px}
+.trow.now{background:color-mix(in srgb,var(--shield) 8%,var(--surface));border-radius:var(--r);outline:2px solid var(--shield);outline-offset:-1px}
+.stamp.nowtag{color:var(--surface);background:var(--shield)}
+/* 5 Kompaktes Stundenfenster */
+#detail{padding-top:12px}
+#detail .dtop{position:absolute;top:8px;right:8px;display:flex;gap:6px;z-index:2}
+#detail .closebtn,#detail .menu>summary{position:static;background:var(--surface);border:1.5px solid var(--line);border-radius:50%;width:34px;height:34px;font-size:16px;line-height:1;color:var(--muted);display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;list-style:none}
+#detail .menu>summary::-webkit-details-marker{display:none}
+#detail .menu[open]>summary,#detail .closebtn:hover,#detail .menu>summary:hover{color:var(--ink);border-color:var(--ink)}
+#detail .menu{position:relative}
+#detail .menulist{position:absolute;right:0;top:40px;background:var(--surface);border:1.5px solid var(--ink);border-radius:var(--r);box-shadow:0 8px 28px rgba(0,0,0,.18);min-width:250px;padding:4px;display:flex;flex-direction:column}
+#detail .menulist button{background:none;border:0;text-align:left;padding:11px 12px;border-radius:4px;font-family:var(--f-mono);font-weight:700;font-size:14px;min-height:44px}
+#detail .menulist button:hover{background:var(--sel)}
+#detail .menulist button.danger{color:var(--shield)}
+#detail > .step:first-of-type{padding-right:84px}
+#detail .clsbig small{font-size:12px;color:var(--muted);font-family:var(--f-mono)}
+/* 7 Zeitleiste */
+.timeline{position:relative}
+.timeline .trow{grid-template-columns:84px 1fr auto;border-left:4px solid var(--c,transparent);padding-left:8px;margin:2px 0}
+.timeline .trow.free{color:var(--muted);font-style:italic;cursor:default;border-left-color:transparent}
+.timeline .trow.dbl{padding-top:14px;padding-bottom:14px}
+.tpause{font-family:var(--f-mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);padding:5px 0 5px 12px;border-bottom:1px dashed var(--line)}
+.daychips .chip{position:relative}
+.daychips .chip .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--shield);border:2px solid var(--bg)}
+/* 8 Größere Tippflächen */
+.btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.btn.small{min-height:36px}
+.chk{padding:9px 0}
+.chk input[type=checkbox],.copyrow input[type=checkbox],.ftable input[type=checkbox]{width:24px!important;height:24px!important}
+.chk .x{min-width:40px;min-height:40px}
+.chip{min-height:34px}
+.seg button{min-height:38px}
+#nav button{min-height:44px}
+/* 9 Stempel für leere Bereiche */
+.empty.stamped{text-align:center;padding:14px 0 8px;font-style:normal}
+.stamp.big{font-size:14px;padding:3px 10px;border-width:2px;transform:rotate(-4deg);opacity:.85}
+/* Fehler: lange Dateinamen */
+.copyrow .nm{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.copyrow .n,.copyrow .btn,.copyrow .pill,.copyrow input{flex:none}
+.fileline .nm{overflow-wrap:anywhere}
+@media (max-width:820px){
+  main{background-image:none}
+  .navicons{display:contents}
+  #navToggle{display:none!important}
+  #nav .navicons button{flex:1}
+}
+:root[data-theme="dark"] .les .cls,:root[data-theme="dark"] .les b{color:color-mix(in srgb,var(--c) 55%,#fff)}
+@media (max-width:820px){
+  #nav .navicons button{flex:none;min-width:40px;padding:6px 2px}
+  #nav button{min-width:48px}
+  .les .dbllbl{display:none}
+}
