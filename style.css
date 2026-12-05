@@ -216,3 +216,7 @@ label.btn{display:inline-block}
 .les.dbl .topic{font-size:14px}
 .actions .btn{white-space:normal;text-align:left}
 .daychips .chip{font-size:12.5px}
+#detail{position:sticky}
+#detail .closebtn{position:absolute;top:8px;right:8px;background:none;border:1.5px solid var(--line);border-radius:50%;width:30px;height:30px;font-size:15px;line-height:1;color:var(--muted);display:flex;align-items:center;justify-content:center;padding:0}
+#detail .closebtn:hover{color:var(--ink);border-color:var(--ink)}
+#detail > .step:first-of-type{padding-right:34px}
