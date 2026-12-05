@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -563,7 +563,7 @@ function renderToday() {
   const exams = []; let n = 0; for (const d of schoolDaysFrom(day)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
   const prevD = (() => { const it = schoolDaysFrom(iso(addDays(dd, -1)), -1); const v = it.next().value; return v && v >= td ? v : (day > td ? td : null); })();
   const nextD = schoolDaysFrom(iso(addDays(dd, 1))).next().value;
-  const chips = []; for (const d of schoolDaysFrom(td)) { if (chips.length >= 10) break; chips.push(d); }
+  const chips = []; const limit = iso(addDays(parse(first), 6)); for (const d of schoolDaysFrom(first)) { if (d > limit || chips.length >= 5) break; chips.push(d); } // eine Woche im Voraus
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol && isToday ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div>' +
     '<div class="row"><button class="btn ghost" id="dPrev"' + (prevD ? '' : ' disabled') + ' aria-label="Vorheriger Schultag">‹</button><button class="btn ghost" id="dToday"' + (day === first ? ' disabled' : '') + '>Heute</button><button class="btn ghost" id="dNext"' + (nextD ? '' : ' disabled') + ' aria-label="Nächster Schultag">›</button><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div></div>' +
     '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + '</button>'; }).join('') + '</div>' +
