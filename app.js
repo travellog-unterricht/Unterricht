@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.9.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -118,6 +118,36 @@ const perLabel = l => (l.len > 1 ? (l.p + 1) + '.–' + (l.p + l.len) + '.' : (l
 const timeLabel = l => S.periods[l.p][0] + '–' + S.periods[l.p + (l.len || 1) - 1][1];
 const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
 const pauseBefore = r => r > 0 && toMin(S.periods[r][0]) - toMin(S.periods[r - 1][1]) >= 10; // Pause ab 10 Minuten Abstand
+/* Pausenaufsichten: feste Aufsichten in S.duties ('Wochentag-Stunde nach der Pause' → Ort), einzelne Tage als Datensatz 'D:Datum:Stunde' */
+const pauseList = () => S.periods.map((_, r) => r).filter(pauseBefore);
+const pauseLabel = r => S.periods[r - 1][1] + '–' + S.periods[r][0];
+const dutyId = (dIso, r) => 'D:' + dIso + ':' + r;
+function dutyAt(dIso, r) {
+  if (holidayOn(dIso)) return null;
+  const wd = (parse(dIso).getDay() + 6) % 7, fixed = (S.duties || {})[wd + '-' + r];
+  const rec = R.get(dutyId(dIso, r));
+  if (rec && !rec.deleted) return rec.off ? null : { place: rec.place || '', fixed: !!fixed, rec };
+  return fixed !== undefined && wd < 5 ? { place: fixed, fixed: true } : null;
+}
+const dutyText = du => 'Aufsicht' + (du.place ? ' · ' + du.place : '');
+function editDuty(dIso, r) {
+  const du = dutyAt(dIso, r), dd = parse(dIso), wd = (dd.getDay() + 6) % 7, k = wd + '-' + r;
+  const fixed = (S.duties || {})[k] !== undefined;
+  const d = dialog('<h2>Pausenaufsicht</h2><p style="margin-top:0">' + DAYS_LONG[wd] + ', ' + fmtShort(dIso) + ' · Pause ' + esc(pauseLabel(r)) + '</p>' +
+    '<label class="f">Ort (optional)</label><input class="t" name="place" placeholder="z. B. Hof, Aula, Bushaltestelle" value="' + esc(du ? du.place : ((S.duties || {})[k] || '')) + '">' +
+    '<label class="f">Gilt für</label><div class="row"><label><input type="radio" name="scope" value="day"' + (fixed ? '' : ' checked') + '> nur diesen Tag</label><label><input type="radio" name="scope" value="week"' + (fixed ? ' checked' : '') + '> jeden ' + DAYS_LONG[wd] + '</label></div>' +
+    (du ? '<div class="row" style="margin-top:12px">' + (fixed ? '<button type="button" class="btn ghost small" id="duOff">Entfällt an diesem Tag</button><button type="button" class="btn danger small" id="duDelAll">Jeden ' + DAYS_LONG[wd] + ' entfernen</button>' : '<button type="button" class="btn danger small" id="duDel">Aufsicht entfernen</button>') + '</div>' : ''),
+    f => {
+      const place = f.place.value.trim();
+      if (f.scope.value === 'week') { S.duties = { ...(S.duties || {}), [k]: place }; const rec = R.get(dutyId(dIso, r)); (rec && !rec.deleted ? del(rec) : Promise.resolve()).then(() => put(S)).then(render); }
+      else put({ id: dutyId(dIso, r), type: 'duty', date: dIso, p: r, place, off: false }).then(render);
+      toast('Aufsicht gespeichert');
+    }, 'Speichern');
+  const on = (id, fn) => { const b = d.querySelector(id); if (b) b.onclick = async () => { d.close(); await fn(); render(); }; };
+  on('#duOff', async () => { await put({ id: dutyId(dIso, r), type: 'duty', date: dIso, p: r, place: '', off: true }); toast('Aufsicht entfällt am ' + fmtShort(dIso)); });
+  on('#duDelAll', async () => { const S2 = { ...S.duties }; delete S2[k]; S.duties = S2; await put(S); const rec = R.get(dutyId(dIso, r)); if (rec && !rec.deleted) await del(rec); toast('Feste Aufsicht am ' + DAYS_LONG[wd] + ' entfernt'); });
+  on('#duDel', async () => { const rec = R.get(dutyId(dIso, r)); if (rec) await del(rec); toast('Aufsicht entfernt'); });
+}
 function lessonsOfDay(dIso) { if (holidayOn(dIso)) return []; const out = []; S.periods.forEach((_, p) => { const u = unitAt(dIso, p); if (u && u.p === p) out.push(u); }); return out; }
 function* schoolDaysFrom(dIso, dir = 1, max = 400) { let d = parse(dIso); for (let i = 0; i < max; i++) { const wd = (d.getDay() + 6) % 7; const s = iso(d); if (wd < 5 && !holidayOn(s)) yield s; d = addDays(d, dir); } }
 function nextLessonOf(l, dir = 1) {
@@ -130,9 +160,11 @@ function nextLessonOf(l, dir = 1) {
   }
   return null;
 }
-function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLessonOf(x, -1); if (!x) return null; if (x.topic && x.status !== 'ausgefallen') return x; } return null; }
+function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLessonOf(x, -1); if (!x) return null; if ((x.topic || x.notes) && x.status !== 'ausgefallen') return x; } return null; }
 const todosOfLesson = id => all('todo').filter(t => t.lessonId === id);
 const filesOfLesson = id => all('file').filter(f => f.lessonId === id);
+const planFilesOf = id => all('planfile').filter(f => f.lessonId === id);
+const prevHTML = last => last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + (last.topic ? esc(last.topic) : '<i>ohne Thema</i>') + (last.notes ? '<span class="pnote"><b>Bemerkung</b>' + esc(last.notes) + '</span>' : '') + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>';
 function upcomingLessonsOf(clsId, n = 12) { const out = []; for (const d of schoolDaysFrom(todayIso())) { for (const l of lessonsOfDay(d)) if (!clsId || l.cls === clsId) out.push(l); if (out.length >= n) break; } return out.slice(0, n); }
 const unitLabel = id => { const u = lessonFromId(id); return u ? fmtDay(u.date) + ', ' + perLabel(u) : shortLabel(id); };
 const shortLabel = id => { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(id || ''); return m ? fmtDay(m[1]) + ', ' + (+m[2] + 1) + '.' : ''; };
@@ -159,7 +191,9 @@ function render() {
   { const d = new Date(); $('#brandDate').textContent = DAYS_LONG[(d.getDay() + 6) % 7].slice(0, 2) + ', ' + d.getDate() + '. ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear(); }
   renderBadges(); renderSyncInfo();
   ({ heute: renderToday, woche: renderWeek, todo: renderTodos, dateien: renderFiles, tools: renderTools, sync: renderSync, settings: renderSettings })[view]();
+  if (lesRefresh && $('#lesdlg').open) lesRefresh();
 }
+let lesRefresh = null;
 function renderBadges() {
   const open = all('todo').filter(t => !t.done && t.due && t.due <= todayIso()).length;
   $('#bTodo').textContent = open || ''; $('#bTodo').hidden = !open;
@@ -271,7 +305,11 @@ function renderWeek() {
   let h = days.map((d, i) => '<div class="gh' + (d === td ? ' today' : '') + '" style="grid-row:1;grid-column:' + (i + 2) + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small></div>').join('');
   let row = 2; const rowOf = [];
   S.periods.forEach((p, r) => {
-    if (pauseBefore(r)) { h += '<div class="pz" style="grid-row:' + row + ';grid-column:1">PAUSE</div>'; row++; }
+    if (pauseBefore(r)) {
+      h += '<div class="pz" style="grid-row:' + row + ';grid-column:1">PAUSE</div>';
+      days.forEach((d, c) => { if (holidayOn(d)) return; const du = dutyAt(d, r); h += '<button class="pcell' + (du ? ' on' : '') + '" style="grid-row:' + row + ';grid-column:' + (c + 2) + '" data-duty="' + d + ':' + r + '" aria-label="' + (du ? esc(dutyText(du)) + ' bearbeiten' : 'Aufsicht eintragen') + '">' + (du ? '<span class="stamp"><span class="lg">Aufsicht' + (du.place ? ' · ' : '') + '</span>' + esc(du.place || '') + '</span>' : '<span class="plus">+ Aufsicht</span>') + '</button>'; });
+      row++;
+    }
     rowOf[r] = row++;
     h += '<div class="time" style="grid-row:' + rowOf[r] + ';grid-column:1"><b>' + (r + 1) + '.</b>' + esc(p[0]) + '<br>' + esc(p[1]) + '</div>';
   });
@@ -289,7 +327,7 @@ function renderWeek() {
       h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (l.len > 1 ? ' dbl' : '') + (selected === l.id ? ' sel' : '') + (d === td && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]) ? ' now' : '') + '" data-l="' + esc(l.id) + '" style="' + col + 'grid-row:' + rowOf[r] + '/' + (rowOf[r + l.len - 1] + 1) + ';--c:' + esc(color(l.cls)) + '">' +
         '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '') +
-        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
+        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.plan || l.notes ? '<span title="Ablauf/Bemerkungen">▤</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
     });
   });
   $('#grid').innerHTML = h;
@@ -339,6 +377,7 @@ function renderDetail(l) {
     (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') + '</div>' +
     (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(unitLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
     (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(unitLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
+    '<button class="btn ghost openles" id="dOpen">▤ Stunde öffnen · Ablauf & Bemerkungen' + (l.plan || l.notes || planFilesOf(l.id).length ? ' <span class="stamp">notiert</span>' : '') + '</button>' +
     '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
@@ -346,9 +385,10 @@ function renderDetail(l) {
     pickLabel('btn ghost small', '+ Datei', 'lfile', ' style="margin-top:6px"') +
     (tools.length ? '<label class="f">Tools</label><div class="row">' + tools.map(t => '<button class="btn ghost small" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>' : '') +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
-    (last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + esc(last.topic) + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>'));
+    prevHTML(last));
   el.querySelectorAll('.menulist button').forEach(b => b.addEventListener('click', () => { $('#dMenu').open = false; }));
   $('#dClose').onclick = closeDetail;
+  $('#dOpen').onclick = () => openLesson(l.id);
   const save = async (fn) => { const rec = ensureLesson(l); fn(rec); await put(rec); };
   const ti = $('#dTopic');
   ti.onchange = () => save(r => r.topic = ti.value.trim()).then(() => renderWeekGridOnly());
@@ -491,18 +531,19 @@ async function makeWeekPDF() {
   const top = mT + 16, headH = 8, timeW = 15, gap = 1.6;
   const colW = (W - mL - mR - timeW - gap * 5) / 5;
   const gridTop = top + headH, gridBottom = H - mB - todoH;
-  const n = S.periods.length, rowH = (gridBottom - gridTop - gap * (n - 1)) / n;
-  const colX = c => mL + timeW + gap + c * (colW + gap), rowY = r => gridTop + r * (rowH + gap);
+  const n = S.periods.length, pauses = pauseList(), pg = 3.4, rowH = (gridBottom - gridTop - gap * (n - 1) - pg * pauses.length) / n;
+  const colX = c => mL + timeW + gap + c * (colW + gap), rowY = r => gridTop + r * (rowH + gap) + pg * pauses.filter(q => q <= r).length;
   days.forEach((d, c) => { const x = parse(d); doc.setFont('courier', 'bold'); doc.setFontSize(10); doc.setTextColor(...INK); doc.text(pdfText(DAYS_LONG[c]), colX(c) + colW / 2, top + 3.5, { align: 'center' }); doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(...MUTED); doc.text(fmtShort(d), colX(c) + colW / 2, top + 6.6, { align: 'center' }); doc.setDrawColor(...BLUE); doc.setLineWidth(0.5); doc.line(colX(c), top + 7.6, colX(c) + colW, top + 7.6); });
   S.periods.forEach((p, r) => { doc.setFont('courier', 'bold'); doc.setFontSize(11); doc.setTextColor(...INK); doc.text((r + 1) + '.', mL + timeW - 1.5, rowY(r) + 4.5, { align: 'right' }); doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(...MUTED); doc.text(pdfText(p[0] + '-' + p[1]), mL + timeW - 1.5, rowY(r) + 7.8, { align: 'right' }); });
   days.forEach((d, c) => {
     const x = colX(c), hol = holidayOn(d);
     if (hol) { doc.setDrawColor(...RED); doc.setLineWidth(0.3); doc.setLineDashPattern([1.2, 1], 0); doc.roundedRect(x, gridTop, colW, gridBottom - gridTop, 1.5, 1.5); doc.setLineDashPattern([], 0); doc.setFont('courier', 'bold'); doc.setFontSize(10); doc.setTextColor(...RED); doc.text(pdfText(hol.name), x + colW / 2, (gridTop + gridBottom) / 2, { align: 'center' }); return; }
+    pauses.forEach(r => { const du = dutyAt(d, r); if (!du) return; doc.setFont('courier', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...RED); doc.text(pdfText(dutyText(du)).toUpperCase(), x + colW / 2, rowY(r) - gap - 0.9, { align: 'center', maxWidth: colW }); });
     S.periods.forEach((_, r) => {
       const l = unitAt(d, r), y = rowY(r);
       if (!l) { doc.setDrawColor(...LINE); doc.setLineWidth(0.25); doc.roundedRect(x, y, colW, rowH, 1.5, 1.5); return; }
       if (l.p !== r) return;
-      const h = rowH * l.len + gap * (l.len - 1), col = rgb(color(l.cls)), faded = l.status === 'ausgefallen' || l.status === 'verlegt';
+      const h = rowY(r + l.len - 1) + rowH - y, col = rgb(color(l.cls)), faded = l.status === 'ausgefallen' || l.status === 'verlegt';
       doc.setDrawColor(...LINE); doc.setLineWidth(0.25); doc.roundedRect(x, y, colW, h, 1.5, 1.5);
       doc.setFillColor(...(faded ? col.map(v => Math.round(v + (255 - v) * 0.55)) : col)); doc.rect(x, y + 0.3, 1.8, h - 0.6, 'F');
       let ty = y + 4.3; const tx = x + 3.6, tw = colW - 5.2;
@@ -561,18 +602,68 @@ function printWeek() {
 /* ---------- Heute ---------- */
 /* „Heute“ als Zeitleiste: Stunden mit Uhrzeiten, freie Stunden und Pausen */
 function timelineHTML(day, lessons, isToday) {
-  if (!lessons.length) return emptyStamp(holidayOn(day) ? holidayOn(day).name : 'Unterrichtsfrei');
-  const firstP = lessons[0].p, lastP = lessons[lessons.length - 1].p + lessons[lessons.length - 1].len - 1, nm = nowMin();
+  const duties = pauseList().filter(r => dutyAt(day, r));
+  if (!lessons.length && !duties.length) return emptyStamp(holidayOn(day) ? holidayOn(day).name : 'Unterrichtsfrei');
+  let firstP = lessons.length ? lessons[0].p : 99, lastP = lessons.length ? lessons[lessons.length - 1].p + lessons[lessons.length - 1].len - 1 : -1; const nm = nowMin();
+  duties.forEach(r => { firstP = Math.min(firstP, r - 1); lastP = Math.max(lastP, r); });
   let h = '<div class="timeline">';
   for (let r = firstP; r <= lastP; r++) {
-    if (r > firstP && pauseBefore(r)) h += '<div class="tpause">Pause · ' + esc(S.periods[r - 1][1]) + '–' + esc(S.periods[r][0]) + '</div>';
+    if (r > firstP && pauseBefore(r)) { const du = dutyAt(day, r); const pNow = isToday && du && nm >= toMin(S.periods[r - 1][1]) && nm < toMin(S.periods[r][0]); h += '<div class="tpause' + (du ? ' duty' : '') + (pNow ? ' now' : '') + '" data-duty="' + day + ':' + r + '">Pause · ' + esc(pauseLabel(r)) + (du ? ' <span class="stamp">' + esc(dutyText(du)) + '</span>' : '') + (pNow ? ' <span class="stamp nowtag">jetzt</span>' : '') + '</div>'; }
     const l = lessons.find(x => x.p === r);
     if (!l) { if (!lessons.some(x => r > x.p && r < x.p + x.len)) h += '<div class="trow free"><div class="tm"><b>' + (r + 1) + '.</b>' + esc(S.periods[r][0]) + '</div><div>frei</div><div></div></div>'; continue; }
     const nt = todosOfLesson(l.id).filter(t => !t.done).length;
     const isNow = isToday && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]);
-    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (nt ? '✓ ' + nt : '') + '</div></div>';
+    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
   }
   return h + '</div>';
+}
+/* Stundenfenster: Thema, Stundenablauf (Text + Datei), Bemerkungen, To-dos, Dateien */
+function openLesson(id) {
+  const l = lessonFromId(id); if (!l) return;
+  const d = $('#lesdlg'); d.style.setProperty('--c', color(l.cls));
+  const todos = todosOfLesson(l.id), files = filesOfLesson(l.id), plans = planFilesOf(l.id), last = l.sub ? null : lastWithTopic(l);
+  const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span>' + (plan ? '<button class="btn ghost small" data-popen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : '<button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>') + '</div>';
+  const keep = d.open ? d.querySelector('.sheetbody').scrollTop : 0;
+  d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
+    '<div class="sheetbody"><div class="sheetcol">' +
+    '<label class="f" for="lsTopic">Grobthema</label><input class="t" id="lsTopic" value="' + esc(l.topic || '') + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
+    '<label class="f" for="lsPlan">Stundenablauf</label><textarea class="t" id="lsPlan" rows="11" placeholder="Einstieg …&#10;Erarbeitung …&#10;Sicherung …&#10;Hausaufgabe …">' + esc(l.plan || '') + '</textarea>' +
+    plans.map(f => fl(f, true)).join('') + pickLabel('btn ghost small', '+ Datei zum Ablauf', 'lsplan', ' style="margin-top:6px"') +
+    '</div><div class="sheetcol">' +
+    '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
+    '<label class="f">Wichtige To-dos</label><div>' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
+    '<div class="addline"><input class="t" id="lsTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="lsTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
+    '<label class="f">Kopieren & AirDrop</label>' + files.map(f => fl(f, false)).join('') + pickLabel('btn ghost small', '+ Datei', 'lsfile', ' style="margin-top:6px"') +
+    (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' + prevHTML(last)) +
+    '</div></div>' +
+    '<div class="sheetfoot"><button class="btn ghost" id="lsWeek">In der Woche zeigen</button><button class="btn" id="lsDone">Fertig</button></div>';
+  let dirty = false, timer = null;
+  const flush = async () => { clearTimeout(timer); if (!dirty) return; dirty = false; const rec = ensureLesson(l); rec.topic = $('#lsTopic').value.trim(); rec.plan = $('#lsPlan').value; rec.notes = $('#lsNotes').value; await put(rec); Object.assign(l, { topic: rec.topic, plan: rec.plan, notes: rec.notes }); };
+  const mark = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 700); };
+  ['#lsTopic', '#lsPlan', '#lsNotes'].forEach(s => d.querySelector(s).addEventListener('input', mark));
+  $('#lsTopic').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
+  const grow = t => { t.style.height = 'auto'; t.style.height = Math.max(t.scrollHeight + 2, t.id === 'lsPlan' ? 240 : 120) + 'px'; };
+  d.querySelectorAll('textarea').forEach(t => { t.addEventListener('input', () => grow(t)); });
+  const reopen = () => flush().then(() => openLesson(id));
+  lesRefresh = reopen;
+  const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
+  $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
+  bindTodoEvents(d);
+  d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
+  d.querySelectorAll('[data-popen]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.popen); const blob = await getBlob(f.id); if (!blob) { toast('Datei fehlt auf diesem Gerät – bitte abgleichen'); return; } openBlob(blob, f.name); });
+  d.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.pdel); await del(f); reopen(); toast('Datei entfernt', async () => { f.deleted = false; await put(f); openLesson(id); }); });
+  bindPickers(d, {
+    lsplan: async fs => { await flush(); await put(ensureLesson(l)); for (const file of fs) { const fid = uid(); await putBlob(fid, file); await put({ id: fid, type: 'planfile', name: file.name, mime: file.type || '', size: file.size, lessonId: l.id, addedAt: Date.now() }); } toast(fs.length === 1 ? 'Datei zum Ablauf gespeichert' : fs.length + ' Dateien gespeichert'); openLesson(id); },
+    lsfile: fs => flush().then(() => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }))
+  });
+  const close = () => { flush().then(() => { if (d.open) d.close(); }); };
+  $('#lsClose').onclick = close; $('#lsDone').onclick = close;
+  $('#lsWeek').onclick = () => flush().then(() => { d.close(); selected = l.id; weekStart = monday(parse(l.date)); go('woche'); });
+  d.onclose = () => { lesRefresh = null; flush().then(() => { if (view === 'heute' || view === 'woche') render(); }); };
+  d.oncancel = () => { flush(); };
+  if (!d.open) d.showModal();
+  d.querySelectorAll('textarea').forEach(grow);
+  d.querySelector('.sheetbody').scrollTop = keep;
 }
 function dayHasStuff(d) { return all('todo').some(t => !t.done && t.due === d) || all('file').some(f => !f.distributed && ((lessonFromId(f.lessonId) || {}).date === d)); }
 function renderToday() {
@@ -598,7 +689,8 @@ function renderToday() {
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || emptyStamp('Nichts Dringendes ✓')) +
     '<div class="addline"><input class="t" id="hTodo" placeholder="' + (isToday ? 'To-do für heute …' : 'To-do für ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ' …') + '"><button class="btn" id="hTodoAdd">+</button></div></div>' +
     '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>').join('') || emptyStamp('Alles verteilt ✓')) + '</div></div></div>';
-  el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => { selected = r.dataset.goto; weekStart = monday(parse(r.dataset.goto.slice(2, 12))); go('woche'); });
+  el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => openLesson(r.dataset.goto));
+  el.querySelectorAll('.tpause[data-duty]').forEach(r => r.onclick = () => { const [d, p] = r.dataset.duty.split(':'); editDuty(d, +p); });
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(render); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(render); }); });
@@ -810,6 +902,9 @@ function renderSettings() {
     S.periods.map((p, r) => '<div class="h" style="text-align:left">' + (r + 1) + '.</div>' + [0, 1, 2, 3, 4].map(d => { const s = S.slots[d + '-' + r] || ['', '']; return '<div class="cellsel" data-slot="' + d + '-' + r + '"><select data-k="c"><option value=""></option>' + S.classes.map(c => '<option' + (s[0] === c.id ? ' selected' : '') + ' value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('') + '</select><input data-k="s" list="subjList" value="' + esc(s[1]) + '" placeholder="Fach"></div>'; }).join('')).join('') +
     '</div><datalist id="subjList">' + allSubj.map(s => '<option value="' + esc(s) + '">').join('') + '</datalist>' +
     '<p class="note">Änderungen gelten für alle Wochen ohne eigene Einträge. Bereits befüllte Stunden behalten Klasse und Fach.</p></div>' +
+    '<div class="card"><span class="step">Aufsichten</span><h2>Feste Pausenaufsichten</h2><div class="ttgrid dutygrid"><div></div>' + DAYS.map(d => '<div class="h">' + d + '</div>').join('') +
+    pauseList().map(r => '<div class="h" style="text-align:left;font-size:11px">' + esc(pauseLabel(r)) + '</div>' + [0, 1, 2, 3, 4].map(d => { const v = (S.duties || {})[d + '-' + r]; return '<label class="dutycell"><input type="checkbox" data-duty-on="' + d + '-' + r + '"' + (v !== undefined ? ' checked' : '') + ' aria-label="Aufsicht ' + DAYS[d] + ' ' + esc(pauseLabel(r)) + '"><input class="t" data-duty-place="' + d + '-' + r + '" value="' + esc(v || '') + '" placeholder="Ort"' + (v !== undefined ? '' : ' disabled') + '></label>'; }).join('')).join('') +
+    '</div><p class="note">Haken setzen = jede Woche Aufsicht. Einzelne Aufsichten oder Ausnahmen trägst du in der Woche direkt in der Pausenzeile ein.</p></div>' +
     '<div class="card"><span class="step">Zeiten</span><h2>Stundenzeiten</h2><table class="stbl"><tr><th>Std</th><th>Beginn</th><th>Ende</th></tr>' +
     S.periods.map((p, i) => '<tr data-pi="' + i + '"><td>' + (i + 1) + '.</td><td><input data-k="0" value="' + esc(p[0]) + '"></td><td><input data-k="1" value="' + esc(p[1]) + '"></td></tr>').join('') + '</table>' +
     '<label class="f">Schuljahr (Bezeichnung)</label><input class="t" id="stYear" value="' + esc(S.yearLabel) + '"></div>' +
@@ -823,6 +918,7 @@ function renderSettings() {
   el.querySelectorAll('[data-hi]').forEach(tr => { const h = S.holidays[+tr.dataset.hi]; tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { h[i.dataset.k] = i.value; if (i.dataset.k === 'from' && (!h.to || h.to < h.from)) h.to = h.from; saveS().then(render); }); tr.querySelector('[data-hdel]').onclick = () => { S.holidays.splice(+tr.dataset.hi, 1); saveS().then(render); }; });
   $('#stAddHol').onclick = () => { S.holidays.push({ name: 'Frei', from: todayIso(), to: todayIso() }); saveS().then(render); };
   el.querySelectorAll('[data-slot]').forEach(cs => { const k = cs.dataset.slot; const up = () => { const c = cs.querySelector('[data-k=c]').value, s = cs.querySelector('[data-k=s]').value.trim(); if (c) S.slots[k] = [c, s || 'E']; else delete S.slots[k]; saveS(); }; cs.querySelectorAll('select,input').forEach(i => i.onchange = up); });
+  el.querySelectorAll('[data-duty-on]').forEach(cb => { const k = cb.dataset.dutyOn, inp = el.querySelector('[data-duty-place="' + k + '"]'); const up = () => { const D = { ...(S.duties || {}) }; if (cb.checked) D[k] = inp.value.trim(); else delete D[k]; S.duties = D; inp.disabled = !cb.checked; saveS(); }; cb.onchange = () => { up(); if (cb.checked) inp.focus(); }; inp.onchange = up; });
   el.querySelectorAll('[data-pi]').forEach(tr => tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { S.periods[+tr.dataset.pi][+i.dataset.k] = i.value.trim(); saveS(); }));
   $('#stYear').onchange = e => { S.yearLabel = e.target.value.trim(); saveS().then(render); };
   $('#stReset').onclick = async () => { if (!confirmText('Wirklich ALLE Daten auf diesem Gerät löschen? Vorher eine Sync-Datei speichern!')) return; db.close(); indexedDB.deleteDatabase(DB_NAME); localStorage.clear(); location.reload(); };
@@ -846,7 +942,7 @@ async function init() {
   $('#wkPrev').onclick = () => shiftWeek(-1); $('#wkNext').onclick = () => shiftWeek(1);
   $('#wkToday').onclick = () => { weekStart = monday(new Date()); selected = null; renderWeek(); };
   $('#wkPrint').onclick = exportWeekPDF;
-  $('#grid').addEventListener('click', e => { const fc = e.target.closest('[data-free]'); if (fc) { const [d, p] = fc.dataset.free.split(':'); editSub(d, +p); return; } const b = e.target.closest('.les'); if (!b) return; if (selected === b.dataset.l) { closeDetail(); return; } selected = b.dataset.l; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); renderDetail(lessonFromId(selected)); if (innerWidth <= 820) $('#detail').scrollIntoView({ behavior: 'smooth' }); });
+  $('#grid').addEventListener('click', e => { const dc = e.target.closest('[data-duty]'); if (dc) { const [d, p] = dc.dataset.duty.split(':'); editDuty(d, +p); return; } const fc = e.target.closest('[data-free]'); if (fc) { const [d, p] = fc.dataset.free.split(':'); editSub(d, +p); return; } const b = e.target.closest('.les'); if (!b) return; if (selected === b.dataset.l) { closeDetail(); return; } selected = b.dataset.l; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); renderDetail(lessonFromId(selected)); if (innerWidth <= 820) $('#detail').scrollIntoView({ behavior: 'smooth' }); });
   // Wischen
   let sx = null, sy = 0; const g = $('#grid');
   g.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
@@ -874,7 +970,7 @@ async function init() {
   // Wochenende: nächste Woche zeigen
   const wd = (new Date().getDay() + 6) % 7; if (wd >= 5) weekStart = addDays(monday(new Date()), 7);
   go(localStorage.getItem('tl-view') || 'heute');
-  setInterval(() => { if ((view === 'woche' || view === 'heute') && !$('#dlg').open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 60000);
+  setInterval(() => { if ((view === 'woche' || view === 'heute') && !$('#dlg').open && !$('#lesdlg').open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 60000);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     const hadCtrl = !!navigator.serviceWorker.controller; let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !reloaded) { reloaded = true; location.reload(); } });
