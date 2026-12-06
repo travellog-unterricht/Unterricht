@@ -389,3 +389,28 @@ dialog.wide{width:min(640px,94vw)}
 .plan .psum{font-family:var(--f-mono);font-size:11.5px;color:var(--muted);text-align:right;padding:6px 0 4px;border-top:1.5px solid var(--line)}
 .plan .psum.off{color:var(--shield)}
 @media (max-width:820px){.plan .ph{grid-template-columns:76px 1fr;gap:8px}}
+#sModeSeg label{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;font-family:var(--f-mono);font-weight:700;font-size:13px;cursor:pointer}
+#sModeSeg input{accent-color:var(--bus)}
+
+/* ===== 1.15 Ferienbilder ===== */
+.cell.hol.img{background-size:cover;background-position:center;border-style:solid;border-color:var(--line);align-items:flex-end;padding:0;overflow:hidden}
+.cell.hol.img span{display:block;width:100%;background:color-mix(in srgb,var(--surface) 88%,transparent);padding:6px 4px;border-top:1.5px dashed var(--shield)}
+.himg{white-space:nowrap}
+.himg img{width:38px;height:38px;object-fit:cover;border-radius:4px;border:1px solid var(--line);vertical-align:middle;margin-right:6px}
+.holcard{display:flex;gap:16px;align-items:stretch;border:1.5px solid var(--shield);border-radius:var(--r);background:var(--surface);overflow:hidden;margin-bottom:14px}
+.holcard .holpic{width:150px;min-height:120px;flex:none;background-size:cover;background-position:center}
+.holcard .holtx{padding:14px 16px 14px 0;display:flex;flex-direction:column;justify-content:center}
+.holcard.noimg .holtx{padding-left:16px}
+.holcard .step{color:var(--shield)}
+.holcard h2{margin:2px 0 4px}
+.holcard p{margin:0;font-size:15px}
+@media (max-width:820px){.holcard .holpic{width:96px}}
+.cell.hol span{white-space:normal;overflow-wrap:anywhere}
+.stbl tr[data-hi] td:first-child input{min-width:120px}
+.stbl tr[data-hi] input[type=date]{max-width:138px}
+.stbl tr[data-hi] .himg .linkbtn{font-size:12px}
+/* 1.16 Ferienstempel: runde Bilder ganz zeigen */
+.cell.hol.img{background-color:color-mix(in srgb,var(--shield) 4%,var(--surface));background-size:min(88%,190px) auto;background-repeat:no-repeat;background-position:center 42%;border:1.5px dashed color-mix(in srgb,var(--shield) 45%,transparent)}
+.cell.hol.img span{background:none;border-top:0;padding:8px 4px 10px;font-size:13px}
+.holcard .holpic{width:120px;min-height:120px;background-size:contain;background-repeat:no-repeat;margin:10px 0 10px 12px}
+.himg img{border-radius:50%;border:0;object-fit:contain}

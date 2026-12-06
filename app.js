@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.13.1';
+const APP_VERSION = '1.16.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -93,6 +93,23 @@ const all = type => [...R.values()].filter(r => r.type === type && !r.deleted);
 const cls = id => S.classes.find(c => c.id === id) || { id, name: id, color: '#5f6b78', size: 28 };
 const color = id => cls(id).color;
 const subjName = s => SUBJECTS[s] || s;
+/* Ferienbilder: Datensatz 'holimg' (für den Abgleich), Bild-URL im Speicher zwischengehalten */
+const holImgUrl = {};
+async function loadHolImgs() { for (const r of all('holimg')) if (!holImgUrl[r.id]) { const b = await getBlob(r.id); if (b) holImgUrl[r.id] = URL.createObjectURL(b); } }
+// Eingebaute Ferienstempel (Bildmaterial von Steffi), passend zum Namen; eigene Bilder haben Vorrang
+const HOL_BUILTIN = [[/herbst/i, 'herbst'], [/weihnacht/i, 'weihnachten'], [/oster/i, 'ostern'], [/himmelfahrt/i, 'himmelfahrt'], [/pfingstmontag/i, 'pfingstmontag'], [/pfingst/i, 'pfingsten'], [/sommer/i, 'sommer']];
+const holBuiltin = name => { const m = HOL_BUILTIN.find(([re]) => re.test(name || '')); return m ? 'icons/ferien/' + m[1] + '.webp' : ''; };
+const holImgOf = h => !h ? '' : (h.img && holImgUrl[h.img]) || holBuiltin(h.name) || (S.holDefaultImg && holImgUrl[S.holDefaultImg]) || 'icons/ferien/frei.webp';
+async function shrinkImage(file, max = 1200) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)); const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(res => c.toBlob(b => res(b || file), 'image/jpeg', 0.85));
+  } catch (e) { return file; } finally { URL.revokeObjectURL(url); }
+}
+async function saveHolImg(file) { const id = uid(), blob = await shrinkImage(file); await putBlob(id, blob); await put({ id, type: 'holimg', name: file.name, mime: blob.type, size: blob.size, blobAt: Date.now() }); holImgUrl[id] = URL.createObjectURL(blob); return id; }
 function holidayOn(dIso) { return S.holidays.find(h => dIso >= h.from && dIso <= h.to); }
 function lessonId(dIso, p) { return 'L:' + dIso + ':' + p; }
 function slotFor(dIso, p) { const wd = (parse(dIso).getDay() + 6) % 7; return wd < 5 ? S.slots[wd + '-' + p] : null; }
@@ -331,7 +348,7 @@ function renderWeek() {
   days.forEach((d, c) => {
     const col = 'grid-column:' + (c + 2) + ';';
     const hol = holidayOn(d);
-    if (hol) { h += '<div class="cell hol" style="' + col + 'grid-row:' + rowOf[0] + '/' + (rowOf[last] + 1) + '">' + esc(hol.name) + '</div>'; return; }
+    if (hol) { if (c > 0 && holidayOn(days[c - 1]) === hol) return; let span = 1; while (c + span < 5 && holidayOn(days[c + span]) === hol) span++; const im = holImgOf(hol); h += '<div class="cell hol' + (im ? ' img' : '') + '" style="grid-column:' + (c + 2) + '/' + (c + 2 + span) + ';grid-row:' + rowOf[0] + '/' + (rowOf[last] + 1) + (im ? ';background-image:url(' + im + ')' : '') + '"><span>' + esc(hol.name) + '</span></div>'; return; }
     S.periods.forEach((_, r) => {
       const l = unitAt(d, r);
       if (!l) { h += '<button class="cell free" style="' + col + 'grid-row:' + rowOf[r] + '" data-free="' + d + ':' + r + '" aria-label="Vertretung eintragen"><span>+ Vertretung</span></button>'; return; }
@@ -873,6 +890,15 @@ function openLesson(id) {
   d.querySelectorAll('textarea').forEach(grow);
   d.querySelector('.sheetbody').scrollTop = keep;
 }
+/* Ferienkarte in „Heute“: während der Ferien mit Restdauer, kurz davor mit Countdown in Schultagen */
+function holidayBanner(td) {
+  const card = (h, line) => { const im = holImgOf(h); return '<div class="holcard' + (im ? '' : ' noimg') + '">' + (im ? '<div class="holpic" style="background-image:url(' + im + ')"></div>' : '') + '<div class="holtx"><span class="step">' + line[0] + '</span><h2>' + esc(h.name) + '</h2><p>' + line[1] + '</p></div></div>'; };
+  const now = holidayOn(td);
+  if (now) { const left = Math.round((parse(now.to) - parse(td)) / 864e5) + 1; return card(now, ['Gute Reise', (now.from === now.to ? 'Heute ist frei.' : 'Bis ' + fmtDay(now.to) + ' · noch ' + left + (left === 1 ? ' Tag' : ' Tage') + ' frei')]); }
+  const next = S.holidays.filter(h => h.from > td).sort((a, b) => a.from.localeCompare(b.from))[0]; if (!next) return '';
+  let n = 0; for (const d of schoolDaysFrom(td)) { if (d >= next.from) break; if (++n > 5) return ''; }
+  return card(next, ['Bald frei', n <= 1 ? 'Heute ist der letzte Schultag davor.' : 'Noch ' + n + ' Schultage, ab ' + fmtDay(next.from)]);
+}
 function dayHasStuff(d) { return all('todo').some(t => !t.done && t.due === d) || all('file').some(f => !f.distributed && ((lessonFromId(f.lessonId) || {}).date === d)); }
 function renderToday() {
   const el = $('#v-heute'); const td = todayIso();
@@ -891,6 +917,7 @@ function renderToday() {
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol && isToday ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div>' +
     '<div class="row"><button class="btn ghost" id="dPrev"' + (prevD ? '' : ' disabled') + ' aria-label="Vorheriger Schultag">‹</button><button class="btn ghost" id="dToday"' + (day === first ? ' disabled' : '') + '>Heute</button><button class="btn ghost" id="dNext"' + (nextD ? '' : ' disabled') + ' aria-label="Nächster Schultag">›</button><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div></div>' +
     '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + (dayHasStuff(d) ? '<i class="dot" aria-label="To-dos oder Kopien"></i>' : '') + '</button>'; }).join('') + '</div>' +
+    holidayBanner(td) +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
     timelineHTML(day, lessons, isToday) + '</div>' +
     (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(c => toolsOfClass(c).length); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + toolBtns(toolsOfClass(c)) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
@@ -1084,19 +1111,30 @@ function askPassword(mode) { // mode: 'export' (zweimal eingeben) oder 'import'
     d.addEventListener('close', () => { if (!done) res(null); }, { once: true });
   });
 }
+/* Sync-Datei Version 2: ZIP (Daten + Dateien unverändert) → AES-GCM verschlüsselt, ca. so groß wie die Dateien selbst.
+   „Nur Neues“ schickt nur Dateien, die seit dem letzten Senden dazugekommen sind. */
+const SYNC_MAGIC = 'TLSYNC02';
+const blobTime = r => r.blobAt || r.addedAt || r.updatedAt || 0;
+async function syncBlobKeys(mode) {
+  const since = mode === 'alles' ? 0 : (+localStorage.getItem('tl-lastexport') || 0) - 2000;
+  const keys = await idbKeys('blobs');
+  return keys.filter(k => { const r = R.get(k); return r && !r.deleted && !(r.type === 'tool' && !S.syncWithTools) && blobTime(r) > since; });
+}
 async function buildSyncFile() {
-  const recs = [...R.values()];
-  const keys = await idbKeys('blobs'); const blobs = {};
-  for (const k of keys) {
-    const r = R.get(k); if (!r || r.deleted) continue;
-    if (r.type === 'tool' && !S.syncWithTools) continue;
-    blobs[k] = await blobToDataURL(await getBlob(k));
-  }
-  const data = { app: 'tl-unterricht', version: APP_VERSION, exportedAt: new Date().toISOString(), device: deviceName(), records: recs, blobs };
-  const d = new Date(); const name = 'Unterricht-Sync_' + iso(d) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + deviceName().normalize('NFD').replace(/[^\w-]/g, '') + '.json';
+  const mode = (document.querySelector('[name=sMode]:checked') || {}).value || 'neu';
   const pw = await askPassword('export'); if (!pw) return null;
+  toast('Sync-Datei wird erstellt …');
+  const ff = await loadFflate();
+  const keys = await syncBlobKeys(mode);
+  const data = { app: 'tl-unterricht', version: APP_VERSION, format: 2, mode, exportedAt: new Date().toISOString(), device: deviceName(), records: [...R.values()], blobIds: keys };
+  const z = { 'data.json': [ff.strToU8(JSON.stringify(data)), { level: 6 }] };
+  for (const k of keys) { const b = await getBlob(k); if (b) z['blobs/' + k] = [new Uint8Array(await b.arrayBuffer()), { level: 0 }]; }
+  const zip = ff.zipSync(z);
   toast('Sync-Datei wird verschlüsselt …');
-  return new File([await encryptText(JSON.stringify(data), pw)], name, { type: 'application/json' });
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt, KDF_ITER), zip);
+  const d = new Date(); const name = 'Unterricht-Sync_' + iso(d) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + deviceName().normalize('NFD').replace(/[^\w-]/g, '') + (mode === 'alles' ? '_komplett' : '') + '.tlsync';
+  return new File([new TextEncoder().encode(SYNC_MAGIC), salt, iv, ct], name, { type: 'application/octet-stream' });
 }
 async function exportShare() {
   const file = await buildSyncFile(); if (!file) return;
@@ -1108,13 +1146,14 @@ function shareReady(file) { dialog('<h2>Sync-Datei ist bereit</h2><p style="marg
 async function exportSaveAs() {
   const file = await buildSyncFile(); if (!file) return;
   if (window.showSaveFilePicker) {
-    try { const h = await showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Sync-Datei (JSON)', accept: { 'application/json': ['.json'] } }] }); const w = await h.createWritable(); await w.write(file); await w.close(); markExported(); toast('Gespeichert'); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); }
-  } else if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); markExported(); } catch (e) { } } // iPad: „In Dateien sichern“
-  else { downloadFile(file); markExported(); }
+    try { const h = await showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Sync-Datei', accept: { 'application/octet-stream': ['.tlsync'] } }] }); const w = await h.createWritable(); await w.write(file); await w.close(); markExported(); toast('Gespeichert'); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); }
+  } else { downloadFile(file); markExported(); toast(navigator.maxTouchPoints > 1 ? 'Gespeichert in „Dateien“ → Downloads' : 'Gespeichert im Download-Ordner'); } // Safari kennt kein „Speichern unter“-Fenster: Download
 }
 function downloadFile(file) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 30000); }
 function markExported() { localStorage.setItem('tl-lastexport', Date.now()); renderSyncInfo(); }
 async function importSync(file) {
+  const head = new TextDecoder().decode(new Uint8Array(await file.slice(0, 8).arrayBuffer()));
+  if (head === SYNC_MAGIC) return importSyncV2(file);
   let data; try { data = JSON.parse(await file.text()); } catch (e) { toast('Datei ist keine gültige Sync-Datei'); return; }
   if (data.app === 'tl-unterricht' && data.enc) {
     for (;;) {
@@ -1129,6 +1168,23 @@ async function importSync(file) {
   toast('Wird abgeglichen …');
   try { await mergeSync(data); } catch (e) { toast('Abgleich fehlgeschlagen: ' + (e.message || e)); }
 }
+async function importSyncV2(file) {
+  const buf = new Uint8Array(await file.arrayBuffer()), salt = buf.subarray(8, 24), iv = buf.subarray(24, 36), ct = buf.subarray(36);
+  let zip;
+  for (;;) {
+    let pw = savedPw();
+    if (!pw) pw = await askPassword('import'); if (!pw) return;
+    toast('Sync-Datei wird entschlüsselt …');
+    try { zip = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt, KDF_ITER), ct)); break; }
+    catch (e) { if (pw === savedPw()) localStorage.removeItem('tl-syncpw'); toast('Passwort falsch. Bitte noch einmal versuchen.'); }
+  }
+  try {
+    const ff = await loadFflate(); const files = ff.unzipSync(zip);
+    const data = JSON.parse(ff.strFromU8(files['data.json']));
+    data.blobs = {}; for (const k of Object.keys(files)) if (k.startsWith('blobs/')) data.blobs[k.slice(6)] = files[k];
+    toast('Wird abgeglichen …'); await mergeSync(data);
+  } catch (e) { toast('Abgleich fehlgeschlagen: ' + (e.message || e)); }
+}
 async function mergeSync(data) {
   let neu = 0, upd = 0, kept = 0;
   for (const r of data.records) {
@@ -1137,12 +1193,15 @@ async function mergeSync(data) {
     R.set(r.id, r); if (r.type === 'settings') S = r; await tx('records', 'readwrite', s => s.put(r));
     if (r.deleted) await delBlob(r.id);
   }
-  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, await dataURLToBlob(u)); }
+  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, typeof u === 'string' ? await dataURLToBlob(u) : new Blob([u], { type: r.mime || (r.type === 'tool' ? 'text/html' : mimeOf(r.name || '')) })); }
   // doppelte Tools (gleicher Name, auf zwei Geräten getrennt hinzugefügt) zusammenfassen: neueste Version bleibt
   const byName = {}; for (const t of all('tool')) (byName[t.name] = byName[t.name] || []).push(t);
   for (const list of Object.values(byName)) if (list.length > 1) { list.sort((a, b) => (b.blobAt || 0) - (a.blobAt || 0)); for (const t of list.slice(1)) { await del(t); await delBlob(t.id); } }
   localStorage.setItem('tl-lastsync', Date.now()); localStorage.setItem('tl-lastsync-from', data.device || '');
-  render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert');
+  await loadHolImgs();
+  const keys = new Set(await idbKeys('blobs'));
+  const missing = [...R.values()].filter(r => !r.deleted && (r.type === 'file' || r.type === 'planfile' || r.type === 'holimg' || (r.type === 'tool' && S.syncWithTools)) && !keys.has(r.id)).length;
+  render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert' + (missing ? '. ' + missing + ' Datei(en) fehlen noch: auf dem anderen Gerät bitte „Alles“ senden.' : ''));
 }
 function renderSync() {
   const el = $('#v-sync'); const le = +localStorage.getItem('tl-lastexport') || 0, ls = +localStorage.getItem('tl-lastsync') || 0;
@@ -1150,6 +1209,7 @@ function renderSync() {
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Zoll & Grenze</span><h1>Abgleichen</h1></div></div>' +
     '<div class="cols"><div class="card"><span class="step">Stop 1 · Auf diesem Gerät (' + esc(deviceName()) + ')</span><h2>Sync-Datei senden</h2>' +
     '<p style="margin-top:0">Packt alle Stunden, To-dos, Dateien' + (S.syncWithTools ? ' und Tools' : '') + ' in eine Datei, geschützt mit deinem Passwort. Schick sie per AirDrop an dein anderes Gerät.</p>' +
+    '<div class="seg" id="sModeSeg" style="margin-bottom:10px"><label><input type="radio" name="sMode" value="neu" checked> Nur Neues</label><label><input type="radio" name="sMode" value="alles"> Alles (Datensicherung)</label></div><p class="note" id="sSize" style="margin:0 0 10px">Größe wird berechnet …</p>' +
     '<div class="row"><button class="btn" id="sShare">Teilen / AirDrop ⇪</button><button class="btn ghost" id="sSave">Speichern unter …</button></div>' +
     (savedPw() ? '<p class="note" style="margin:8px 0 0">🔒 Passwort ist auf diesem Gerät gemerkt. <button class="linkbtn" id="sForget">Vergessen</button></p>' : '<p class="note" style="margin:8px 0 0">🔒 Du wirst beim Senden nach dem Passwort gefragt.</p>') +
     '<label class="chk" style="border:0;margin-top:10px"><input type="checkbox" id="sTools"' + (S.syncWithTools ? ' checked' : '') + '><span class="tx">Tools mitschicken (macht die Datei größer, ca. 3 MB)</span></label>' +
@@ -1160,6 +1220,8 @@ function renderSync() {
     '<p class="note">Zuletzt geladen: ' + f(ls) + (localStorage.getItem('tl-lastsync-from') ? ' (von ' + esc(localStorage.getItem('tl-lastsync-from')) + ')' : '') + '<br>Es wird zusammengeführt, nichts überschrieben: Pro Eintrag gewinnt die neuere Änderung. Auch Gelöschtes kommt mit.</p></div></div>' +
     '<div class="card"><span class="step">Tipp</span><p style="margin:0">Sende nach dem Abgleich auch in die Gegenrichtung, wenn du auf beiden Geräten etwas geändert hast. Die Sync-Datei ist zugleich deine Datensicherung. Speichere ab und zu eine Kopie mit „Speichern unter …“.</p></div>';
   $('#sShare').onclick = exportShare; $('#sSave').onclick = exportSaveAs;
+  const est = async () => { const mode = document.querySelector('[name=sMode]:checked').value; const keys = await syncBlobKeys(mode); let bytes = 0; for (const k of keys) { const b = await getBlob(k); if (b) bytes += b.size; } if ($('#sSize')) $('#sSize').textContent = (mode === 'neu' && !localStorage.getItem('tl-lastexport') ? 'Erstes Senden: alles. ' : '') + keys.length + ' Datei(en), ca. ' + Math.max(0.1, bytes / 1048576).toFixed(1) + ' MB' + (mode === 'neu' ? ' (Dateien seit dem letzten Senden)' : ''); };
+  el.querySelectorAll('[name=sMode]').forEach(r => r.onchange = est); est();
   if ($('#sForget')) $('#sForget').onclick = () => { localStorage.removeItem('tl-syncpw'); toast('Passwort vergessen'); render(); };
   bindPickers(el, { sync: fs => importSync(fs[0]) });
   $('#sTools').onchange = e => { S.syncWithTools = e.target.checked; put(S).then(render); };
@@ -1176,9 +1238,9 @@ function renderSettings() {
     '<div class="card"><span class="step">Klassen</span><h2>Klassen, Farben & Größe</h2><table class="stbl"><tr><th>Klasse</th><th>Farbe</th><th>Schüler</th><th></th></tr>' +
     S.classes.map((c, i) => '<tr data-ci="' + i + '"><td><input data-k="name" value="' + esc(c.name) + '"></td><td><input type="color" data-k="color" value="' + esc(c.color) + '"></td><td><input type="number" min="0" data-k="size" value="' + (+c.size) + '"></td><td><button class="btn danger small" data-cdel>✕</button></td></tr>').join('') +
     '</table><button class="btn ghost small" id="stAddCls" style="margin-top:8px">+ Klasse</button></div>' +
-    '<div class="card"><span class="step">Schuljahr</span><h2>Ferien & freie Tage</h2><table class="stbl"><tr><th>Name</th><th>von</th><th>bis</th><th></th></tr>' +
-    S.holidays.map((h, i) => '<tr data-hi="' + i + '"><td><input data-k="name" value="' + esc(h.name) + '"></td><td><input type="date" data-k="from" value="' + esc(h.from) + '"></td><td><input type="date" data-k="to" value="' + esc(h.to) + '"></td><td><button class="btn danger small" data-hdel>✕</button></td></tr>').join('') +
-    '</table><button class="btn ghost small" id="stAddHol" style="margin-top:8px">+ Ferien / freier Tag</button><p class="note">Ferien BW 2026/27 sind eingetragen. Fasching und bewegliche Ferientage legt jede Schule selbst fest: bitte ergänzen.</p></div>' +
+    '<div class="card"><span class="step">Schuljahr</span><h2>Ferien & freie Tage</h2><table class="stbl"><tr><th>Name</th><th>von</th><th>bis</th><th>Bild</th><th></th></tr>' +
+    S.holidays.map((h, i) => '<tr data-hi="' + i + '"><td><input data-k="name" value="' + esc(h.name) + '"></td><td><input type="date" data-k="from" value="' + esc(h.from) + '"></td><td><input type="date" data-k="to" value="' + esc(h.to) + '"></td><td class="himg">' + (h.img && holImgUrl[h.img] ? '<img src="' + holImgUrl[h.img] + '" alt=""><button class="linkbtn" data-himgdel="' + i + '">eigenes entfernen</button>' : '<img src="' + holImgOf(h) + '" alt="" title="eingebautes Bild">' + pickLabel('btn ghost small', 'Ändern', 'himg' + i)) + '</td><td><button class="btn danger small" data-hdel>✕</button></td></tr>').join('') +
+    '</table><div class="row" style="margin-top:8px;align-items:center"><button class="btn ghost small" id="stAddHol">+ Ferien / freier Tag</button><span class="himg" style="margin-left:auto;display:flex;align-items:center;gap:8px"><span class="note" style="margin:0">Standardbild für freie Tage:</span>' + (S.holDefaultImg && holImgUrl[S.holDefaultImg] ? '<img src="' + holImgUrl[S.holDefaultImg] + '" alt=""><button class="linkbtn" id="stHolDefDel">eigenes entfernen</button>' : '<img src="icons/ferien/frei.webp" alt="">' + pickLabel('btn ghost small', 'Ändern', 'himgdef')) + '</span></div><p class="note">Ferien BW 2026/27 sind eingetragen. Fasching und bewegliche Ferientage legt jede Schule selbst fest: bitte ergänzen.</p></div>' +
     '</div><div>' +
     '<div class="card"><span class="step">Stundenplan</span><h2>Reguläre Stunden</h2><div class="ttgrid"><div></div>' + DAYS.map(d => '<div class="h">' + d + '</div>').join('') +
     S.periods.map((p, r) => '<div class="h" style="text-align:left">' + (r + 1) + '.</div>' + [0, 1, 2, 3, 4].map(d => { const s = S.slots[d + '-' + r] || ['', '']; return '<div class="cellsel" data-slot="' + d + '-' + r + '"><select data-k="c"><option value=""></option>' + S.classes.map(c => '<option' + (s[0] === c.id ? ' selected' : '') + ' value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('') + '</select><input data-k="s" list="subjList" value="' + esc(s[1]) + '" placeholder="Fach"></div>'; }).join('')).join('') +
@@ -1198,6 +1260,11 @@ function renderSettings() {
   el.querySelectorAll('[data-ci]').forEach(tr => { const c = S.classes[+tr.dataset.ci]; tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { c[i.dataset.k] = i.dataset.k === 'size' ? +i.value : i.value; saveS(); }); tr.querySelector('[data-cdel]').onclick = () => { if (confirmText('Klasse ' + c.name + ' entfernen?')) { S.classes.splice(+tr.dataset.ci, 1); saveS().then(render); } }; });
   $('#stAddCls').onclick = () => { S.classes.push({ id: uid(), name: 'neu', color: '#4a5a6a', size: 28 }); saveS().then(render); };
   el.querySelectorAll('[data-hi]').forEach(tr => { const h = S.holidays[+tr.dataset.hi]; tr.querySelectorAll('[data-k]').forEach(i => i.onchange = () => { h[i.dataset.k] = i.value; if (i.dataset.k === 'from' && (!h.to || h.to < h.from)) h.to = h.from; saveS().then(render); }); tr.querySelector('[data-hdel]').onclick = () => { S.holidays.splice(+tr.dataset.hi, 1); saveS().then(render); }; });
+  const pk = {}; S.holidays.forEach((h, i) => { pk['himg' + i] = async fs => { h.img = await saveHolImg(fs[0]); await saveS(); render(); toast('Bild gespeichert'); }; });
+  pk.himgdef = async fs => { S.holDefaultImg = await saveHolImg(fs[0]); await saveS(); render(); toast('Standardbild gespeichert'); };
+  bindPickers(el, pk);
+  el.querySelectorAll('[data-himgdel]').forEach(b => b.onclick = async () => { const h = S.holidays[+b.dataset.himgdel]; const r = R.get(h.img); delete h.img; await saveS(); if (r) { await del(r); await delBlob(r.id); } render(); });
+  if ($('#stHolDefDel')) $('#stHolDefDel').onclick = async () => { const r = R.get(S.holDefaultImg); delete S.holDefaultImg; await saveS(); if (r) { await del(r); await delBlob(r.id); } render(); };
   $('#stAddHol').onclick = () => { S.holidays.push({ name: 'Frei', from: todayIso(), to: todayIso() }); saveS().then(render); };
   el.querySelectorAll('[data-slot]').forEach(cs => { const k = cs.dataset.slot; const up = () => { const c = cs.querySelector('[data-k=c]').value, s = cs.querySelector('[data-k=s]').value.trim(); if (c) S.slots[k] = [c, s || 'E']; else delete S.slots[k]; saveS(); }; cs.querySelectorAll('select,input').forEach(i => i.onchange = up); });
   el.querySelectorAll('[data-duty-on]').forEach(cb => { const k = cb.dataset.dutyOn, inp = el.querySelector('[data-duty-place="' + k + '"]'); const up = () => { const D = { ...(S.duties || {}) }; if (cb.checked) D[k] = inp.value.trim(); else delete D[k]; S.duties = D; inp.disabled = !cb.checked; saveS(); }; cb.onchange = () => { up(); if (cb.checked) inp.focus(); }; inp.onchange = up; });
@@ -1213,6 +1280,7 @@ function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.
 async function init() {
   db = await openDB();
   for (const r of await idbGetAll('records')) R.set(r.id, r);
+  setTimeout(() => loadHolImgs().then(() => { if (view === 'woche' || view === 'heute' || view === 'settings') render(); }), 0);
   S = R.get('settings');
   // Korrektur 1.13.1: 7. Stunde endet um 13:45 (einmalig, nur wenn noch der alte Standardwert drinsteht)
   if (S && S.periods && S.periods[6] && S.periods[6][0] === '13:00' && S.periods[6][1] === '13:35' && !localStorage.getItem('tl-fix-p7')) { S.periods[6][1] = '13:45'; localStorage.setItem('tl-fix-p7', '1'); await put(S); }
@@ -1247,7 +1315,7 @@ async function init() {
     e.preventDefault(); dragDepth = 0; mark(false);
     const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
     const isHtml = f => /\.html?$/i.test(f.name) || f.type === 'text/html';
-    const isJson = f => /\.json$/i.test(f.name) || f.type === 'application/json';
+    const isJson = f => /\.(json|tlsync)$/i.test(f.name) || f.type === 'application/json';
     const zip = files.find(f => /\.zip$/i.test(f.name)); if (zip) { const l = view === 'woche' && selected ? lessonFromId(selected) : null; await importUnit(zip, l); return; }
     const html = files.filter(isHtml), json = files.filter(isJson), rest = files.filter(f => !isHtml(f) && !isJson(f));
     if (json.length) await importSync(json[0]);
