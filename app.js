@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -215,7 +215,7 @@ function toast(msg, undo) {
 
 /* ---------- Dialog ---------- */
 function dialog(html, onOk, okLabel = 'Speichern') {
-  const d = $('#dlg');
+  const d = $('#dlg'); d.classList.remove('wide');
   d.innerHTML = '<form method="dialog">' + html + '<div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn" value="ok">' + esc(okLabel) + '</button></div></form>';
   const f = d.querySelector('form');
   f.onsubmit = e => { if (e.submitter && e.submitter.value === 'ok') { e.preventDefault(); if (onOk(f) !== false) d.close(); } };
@@ -368,6 +368,8 @@ function renderDetail(l) {
     l.sub ? '<button id="dSubEdit">Vertretung bearbeiten</button><button id="dSubDel" class="danger">Vertretung entfernen</button>' : '',
     l.status === 'verlegt' ? '<button id="dGoMoved">Zur neuen Stunde</button><button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : l.movedFrom ? '<button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : '<button id="dRelocate">⇄ ' + (l.len > 1 ? 'Doppelstunde' : 'Stunde') + ' verlegen …</button>',
     nxt && !l.sub && l.status !== 'verlegt' ? '<button id="dMove">→ Inhalt in nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '',
+    l.sub || l.status === 'verlegt' ? '' : pickLabel('menuitem', '⇣ Einheit ab hier einlesen …', 'unit'),
+    l.unitBatch ? '<button id="dUnitDel" class="danger">Einheit „' + esc(l.unitTitle || '') + '“ entfernen …</button>' : '',
     l.status === 'verlegt' ? '' : '<button id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : '✎ Test / Klassenarbeit markieren') + '</button>'
   ].join('');
   el.innerHTML = '<div class="dtop"><details class="menu" id="dMenu"><summary aria-label="Weitere Aktionen" title="Weitere Aktionen">⋯</summary><div class="menulist">' + menu + '</div></details><button class="closebtn" id="dClose" aria-label="Stunde schließen" title="Schließen">✕</button></div>' +
@@ -397,7 +399,8 @@ function renderDetail(l) {
   $('#dTodoAdd').onclick = addT; $('#dTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }) });
+  bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
+  if ($('#dUnitDel')) $('#dUnitDel').onclick = () => { if (confirmText('Einheit „' + (l.unitTitle || '') + '“ aus allen Stunden entfernen? Themen, Stundenverlauf, To-dos und Dateien der Einheit werden gelöscht.')) removeUnit(l.unitBatch); };
   el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => save(r => r.status = b.dataset.s).then(renderWeek));
   if ($('#dMove')) $('#dMove').onclick = () => moveToNext(l, nxt);
   if ($('#dExam')) $('#dExam').onclick = () => {
@@ -507,6 +510,79 @@ function shiftWeek(n) { weekStart = addDays(weekStart, 7 * n); selected = null; 
 function loadJsPDF() {
   if (window.jspdf) return Promise.resolve(window.jspdf.jsPDF);
   return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'vendor/jspdf.umd.min.js'; sc.onload = () => res(window.jspdf.jsPDF); sc.onerror = () => rej(new Error('PDF-Modul nicht geladen')); document.head.appendChild(sc); });
+}
+/* ---------- Unterrichtseinheit einlesen (ZIP mit einheit.json, Format: Einheiten-Format.md) ---------- */
+function loadFflate() {
+  if (window.fflate) return Promise.resolve(window.fflate);
+  return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'vendor/fflate.umd.min.js'; sc.onload = () => res(window.fflate); sc.onerror = () => rej(new Error('ZIP-Modul nicht geladen')); document.head.appendChild(sc); });
+}
+const MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic' };
+const mimeOf = n => MIME[(n.split('.').pop() || '').toLowerCase()] || 'application/octet-stream';
+const subjectsOf = c => [...new Set(Object.values(S.slots).filter(x => x[0] === c).map(x => x[1]))];
+function unitTargets(clsId, subj, from, n, skipFilled, startLesson) {
+  const out = [];
+  for (const d of schoolDaysFrom(from)) {
+    for (const x of lessonsOfDay(d)) {
+      if (x.cls !== clsId || x.subj !== subj || x.status === 'verlegt' || x.status === 'ausgefallen' || x.sub) continue;
+      if (startLesson && d === startLesson.date && x.p < startLesson.p) continue;
+      if (skipFilled && x.topic) continue;
+      out.push(x); if (out.length >= n) return out;
+    }
+  }
+  return out;
+}
+async function importUnit(file, startLesson) {
+  let ff, entries;
+  try { ff = await loadFflate(); entries = ff.unzipSync(new Uint8Array(await file.arrayBuffer())); } catch (e) { toast('Die ZIP-Datei konnte nicht gelesen werden'); return; }
+  const keys = Object.keys(entries).filter(k => !/^__MACOSX\//.test(k));
+  const mk = keys.find(k => /(^|\/)einheit\.json$/i.test(k));
+  if (!mk) { toast('In der ZIP-Datei fehlt einheit.json'); return; }
+  const base = mk.slice(0, mk.length - 'einheit.json'.length);
+  let m; try { m = JSON.parse(ff.strFromU8(entries[mk]).replace(/^\uFEFF/, '')); } catch (e) { toast('einheit.json ist fehlerhaft: ' + e.message); return; }
+  if (m.format !== 'tl-einheit' || !Array.isArray(m.stunden) || !m.stunden.length) { toast('einheit.json hat nicht das Einheiten-Format'); return; }
+  const getFile = pfad => { const k = (base + String(pfad || '').replace(/^\.?\//, '')).normalize('NFC'); const hit = keys.find(x => x.normalize('NFC') === k); return hit ? entries[hit] : null; };
+  const allFiles = m.stunden.flatMap(st => st.dateien || []), missing = allFiles.filter(d => !getFile(d.pfad)).map(d => d.pfad);
+  const cls0 = startLesson ? startLesson.cls : ((S.classes.find(c => c.name.toLowerCase() === String(m.klasse || '').toLowerCase()) || {}).id || '');
+  const d = dialog('<h2>Einheit einlesen</h2><p style="margin-top:0"><b>' + esc(m.titel || file.name) + '</b><br><span style="color:var(--muted);font-size:14px">' + m.stunden.length + ' Stunden · ' + allFiles.length + ' Dateien</span></p>' +
+    (missing.length ? '<p class="err" style="color:var(--shield);font-size:13px">Fehlt in der ZIP und wird übersprungen: ' + missing.map(esc).join(', ') + '</p>' : '') +
+    '<div class="row" style="gap:10px;align-items:flex-end"><div style="flex:1"><label class="f">Klasse</label><select class="t" name="cls" id="uCls">' + clsOptions(cls0, 'bitte wählen') + '</select></div><div style="flex:1"><label class="f">Fach</label><select class="t" name="subj" id="uSubj"></select></div></div>' +
+    '<label class="f">Beginnen ab</label><input class="t" type="date" name="from" id="uFrom" value="' + (startLesson ? startLesson.date : todayIso()) + '">' +
+    '<label class="chk" style="border:0;margin-top:6px"><input type="checkbox" name="skip" id="uSkip" checked><span class="tx">Stunden mit Thema überspringen</span></label>' +
+    '<label class="f">So wird verteilt</label><div id="uPrev" class="uprev"></div>', f => {
+      const t = calc(); if (!t.length) { toast('Keine passenden Stunden gefunden'); return false; }
+      applyUnit(m, t, getFile); return true;
+    }, 'Einlesen');
+  d.classList.add('wide');
+  const fillSubj = () => { const c = $('#uCls').value; const subs = subjectsOf(c); if (startLesson && startLesson.cls === c && !subs.includes(startLesson.subj)) subs.unshift(startLesson.subj); const want = startLesson && startLesson.cls === c ? startLesson.subj : (subs.includes(m.fach) ? m.fach : subs[0]); $('#uSubj').innerHTML = subs.map(x => '<option value="' + esc(x) + '"' + (x === want ? ' selected' : '') + '>' + esc(subjName(x)) + '</option>').join(''); };
+  const calc = () => { const c = $('#uCls').value, sb = $('#uSubj').value, fr = $('#uFrom').value; if (!c || !sb || !fr) return []; const sl = startLesson && startLesson.cls === c && fr === startLesson.date ? startLesson : null; return unitTargets(c, sb, fr, m.stunden.length, $('#uSkip').checked, sl); };
+  const prev = () => { const t = calc(); $('#uPrev').innerHTML = !$('#uCls').value ? '<p class="note">Bitte Klasse wählen.</p>' : m.stunden.map((st, i) => '<div class="urow"><span class="un">' + (i + 1) + '.</span><span class="ud">' + (t[i] ? esc(fmtDay(t[i].date) + ', ' + perLabel(t[i]) + (t[i].len > 1 ? ' (Doppel)' : '')) : '<i style="color:var(--shield)">kein Termin</i>') + '</span><span class="ut">' + esc(st.thema || '') + '</span><span class="uf">' + ((st.dateien || []).length ? '⎘ ' + st.dateien.length : '') + '</span></div>').join(''); };
+  $('#uCls').onchange = () => { fillSubj(); prev(); }; ['#uSubj', '#uFrom', '#uSkip'].forEach(x => $(x).onchange = prev);
+  fillSubj(); prev();
+}
+async function applyUnit(m, targets, getFile) {
+  const batch = uid(), title = m.titel || 'Einheit'; let nf = 0;
+  for (let i = 0; i < targets.length; i++) {
+    const l = targets[i], st = m.stunden[i];
+    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = String(st.ablauf); if (st.test) rec.exam = String(st.test); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    for (const t of st.todos || []) await put({ id: uid(), type: 'todo', title: String(t), done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch });
+    for (const df of st.dateien || []) {
+      const data = getFile(df.pfad); if (!data) continue;
+      const name = String(df.pfad).split('/').pop(), mime = mimeOf(name), id = uid();
+      await putBlob(id, new Blob([data], { type: mime })); nf++;
+      if (df.art === 'ablauf') await put({ id, type: 'planfile', name, mime, size: data.length, lessonId: l.id, addedAt: Date.now(), unitBatch: batch });
+      else await put({ id, type: 'file', name, mime, size: data.length, cls: l.cls, lessonId: l.id, mode: df.art === 'airdrop' ? 'airdrop' : 'copy', copies: df.art === 'airdrop' ? 0 : (+df.anzahl || cls(l.cls).size), distributed: false, addedAt: Date.now(), unitBatch: batch });
+    }
+  }
+  selected = targets[0].id; weekStart = monday(parse(targets[0].date)); go('woche'); renderBadges();
+  toast('„' + title + '“ auf ' + targets.length + ' Stunden verteilt' + (nf ? ', ' + nf + ' Dateien' : ''), () => removeUnit(batch, true));
+}
+async function removeUnit(batch, quiet) {
+  for (const r of [...R.values()]) {
+    if (r.deleted || r.unitBatch !== batch) continue;
+    if (r.type === 'lesson') { r.topic = ''; r.plan = ''; r.exam = ''; delete r.unitBatch; delete r.unitTitle; await put(r); }
+    else { await del(r); await delBlob(r.id); }
+  }
+  render(); toast(quiet ? 'Einlesen rückgängig gemacht' : 'Einheit entfernt');
 }
 const rgb = hex => { const h = String(hex).replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
 const pdfText = t => String(t ?? '').replace(/→/g, '->').replace(/[–—]/g, '-').replace(/[„“”]/g, '"').replace(/[‚‘’]/g, "'").replace(/…/g, '...').replace(/[^\x00-\xFF€]/g, '');
@@ -710,7 +786,7 @@ function renderToday() {
 let pendingFileCtx = null;
 function pickFiles(ctx = {}) { chooseFiles({}, fs => addFiles(fs, ctx)); }
 /* Dateiauswahl: echte <input type=file> in einem <label> (so wie GitHub), damit Safari zuverlässig auswählen lässt */
-const pickLabel = (cls, html, kind, attrs = '') => '<label class="' + cls + '"' + attrs + '>' + html + '<input type="file" class="vh" data-pick="' + kind + '"' + (kind === 'sync' || kind === 'replace' ? '' : ' multiple') + '></label>';
+const pickLabel = (cls, html, kind, attrs = '') => '<label class="' + cls + '"' + attrs + '>' + html + '<input type="file" class="vh" data-pick="' + kind + '"' + (kind === 'sync' || kind === 'replace' || kind === 'unit' ? '' : ' multiple') + '></label>';
 function bindPickers(root, handlers) { root.querySelectorAll('input[data-pick]').forEach(i => { i.onclick = e => e.stopPropagation(); i.onchange = () => { const fs = [...i.files]; if (fs.length && handlers[i.dataset.pick]) handlers[i.dataset.pick](fs); setTimeout(() => { try { i.value = ''; } catch (e) { } }, 0); }; }); }
 function chooseFiles(opts, cb) {
   document.querySelectorAll('input.tmp-pick').forEach(x => x.remove());
@@ -750,7 +826,7 @@ function renderFiles() {
   let list = all('file').sort((a, b) => { const la = R.get(a.lessonId), lb = R.get(b.lessonId); return ((la && la.date) || '9').localeCompare((lb && lb.date) || '9') || b.addedAt - a.addedAt; });
   list = list.filter(f => ui.fileFilter === 'alle' || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
   if (ui.fileCls) list = list.filter(f => f.cls === ui.fileCls);
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div>' +
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + '<div class="row">' + pickLabel('btn ghost', '⇣ Einheit einlesen (ZIP)', 'unit') + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div></div>' +
     pickLabel('drop', 'PDF oder Bild hierher ziehen oder tippen, um Dateien auszuwählen', 'files', ' id="fDrop" style="display:block"') +
     '<div class="row" style="margin-bottom:10px"><div class="seg">' + [['offen', 'Offen'], ['verteilt', 'Verteilt'], ['alle', 'Alle']].map(([k, n]) => '<button data-ff="' + k + '"' + (ui.fileFilter === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
     clsChips(ui.fileCls, 'fcls') +
@@ -762,7 +838,7 @@ function renderFiles() {
         '<td class="row" style="flex-wrap:nowrap"><button class="btn ghost small" data-open>Ansehen</button><button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
     }).join('') + '</table>' : emptyStamp(ui.fileFilter === 'offen' ? 'Alles verteilt ✓' : 'Keine Dateien')) +
     '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>';
-  bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }) });
+  bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }), unit: fs => importUnit(fs[0]) });
   el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; render(); });
   el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
   el.querySelectorAll('tr[data-f]').forEach(tr => {
@@ -779,7 +855,7 @@ function renderFiles() {
 function renderTools() {
   const el = $('#v-tools'); const tools = all('tool').sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Werkzeugkoffer</span><h1>Tools</h1></div>' + pickLabel('btn', '+ Tool hinzufügen', 'tools') + '</div>' +
-    '<div class="tiles">' + tools.map(t => '<div class="tile" role="button" tabindex="0" data-t="' + esc(t.id) + '"><button class="ed" data-ted="' + esc(t.id) + '" aria-label="bearbeiten">✎</button><span class="tt">' + esc(t.name) + '</span><span class="td">' + esc(t.desc || '') + '</span><span class="tg">' + ((t.classes || []).map(c => esc(cls(c).name)).join(' · ') || 'alle') + '</span></div>').join('') +
+    '<div class="tiles">' + tools.map(t => '<div class="tile" role="button" tabindex="0" data-t="' + esc(t.id) + '"><button class="ed" data-ted="' + esc(t.id) + '" aria-label="bearbeiten">✎</button><span class="tt">' + esc(t.name) + '</span><span class="td">' + esc(t.desc || '') + '</span><span class="tg">' + ((t.classes || []).map(c => esc(cls(c).name)).join(' · ') || 'nur Tools-Seite') + '</span></div>').join('') +
     pickLabel('tile add', '+ Tool hinzufügen<br><small>HTML-Datei auswählen oder hierher ziehen</small>', 'tools') + '</div>' +
     pickLabel('drop', 'HTML-Dateien aus dem Finder hierher ziehen oder hier tippen (mehrere auf einmal möglich)', 'tools', ' id="tDrop" style="display:block;margin-top:14px"') +
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
@@ -805,9 +881,12 @@ async function addTools(list) {
 function editTool(t) {
   dialog('<h2>Tool bearbeiten</h2><label class="f">Name</label><input class="t" name="name" required value="' + esc(t.name) + '">' +
     '<label class="f">Beschreibung</label><input class="t" name="desc" value="' + esc(t.desc || '') + '">' +
-    '<label class="f">In den Stunden dieser Klassen anzeigen</label><div class="row">' + S.classes.map(c => '<label style="font-family:var(--f-mono);font-weight:700;color:' + esc(c.color) + '"><input type="checkbox" name="c_' + esc(c.id) + '"' + ((t.classes || []).includes(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') + '</div>' +
+    '<label class="f">In den Stunden dieser Klassen anzeigen</label><div class="row">' + '<label style="font-weight:700"><input type="checkbox" name="none"' + (!(t.classes || []).length ? ' checked' : '') + '> keine Klasse (nur Tools-Seite)</label>' + S.classes.map(c => '<label style="font-family:var(--f-mono);font-weight:700;color:' + esc(c.color) + '"><input type="checkbox" name="c_' + esc(c.id) + '"' + ((t.classes || []).includes(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') + '</div>' +
     '<div class="row" style="margin-top:14px">' + pickLabel('btn ghost small', 'Neue Version laden …', 'replace') + '<button type="button" class="btn danger small" id="tDel">Tool entfernen</button></div>',
     f => { t.name = f.name.value.trim() || t.name; t.desc = f.desc.value.trim(); t.classes = S.classes.filter(c => f['c_' + c.id].checked).map(c => c.id); put(t).then(render); });
+  const fm = $('#dlg form'), none = fm.none, cbs = S.classes.map(c => fm['c_' + c.id]);
+  none.onchange = () => { if (none.checked) cbs.forEach(c => c.checked = false); };
+  cbs.forEach(c => c.onchange = () => { none.checked = !cbs.some(x => x.checked); });
   $('#tDel').onclick = () => { del(t).then(() => { delBlob(t.id); render(); }); $('#dlg').close(); toast('Tool entfernt'); };
   bindPickers($('#dlg'), { replace: async fs => { const file = fs[0]; await putBlob(t.id, new Blob([await file.arrayBuffer()], { type: 'text/html' })); t.blobAt = Date.now(); await put(t); $('#dlg').close(); toast('Neue Version gespeichert'); } });
 }
@@ -1019,6 +1098,7 @@ async function init() {
     const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
     const isHtml = f => /\.html?$/i.test(f.name) || f.type === 'text/html';
     const isJson = f => /\.json$/i.test(f.name) || f.type === 'application/json';
+    const zip = files.find(f => /\.zip$/i.test(f.name)); if (zip) { const l = view === 'woche' && selected ? lessonFromId(selected) : null; await importUnit(zip, l); return; }
     const html = files.filter(isHtml), json = files.filter(isJson), rest = files.filter(f => !isHtml(f) && !isJson(f));
     if (json.length) await importSync(json[0]);
     if (html.length) { if (view !== 'tools') go('tools'); await addTools(html); }
