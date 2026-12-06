@@ -345,3 +345,7 @@ dialog.sheet::backdrop{background:rgba(20,26,34,.45)}
 }
 .sheethead h2.clsbig{border:0;padding:0}
 #detail .openles{white-space:nowrap;overflow:hidden}
+.toolcls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px dashed var(--line)}
+.toolcls:last-of-type{border-bottom:0}
+.toolrow{gap:6px;flex-wrap:wrap}
+.linkbtn{background:none;border:0;padding:0;color:var(--bus);text-decoration:underline;font:inherit;cursor:pointer}

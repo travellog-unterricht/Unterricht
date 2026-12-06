@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.10.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -405,7 +405,7 @@ function renderDetail(l) {
     dialog('<h2>Test markieren</h2><label class="f">Art</label><select class="t" name="k"><option>Short Test</option><option>Klassenarbeit</option><option>Vokabeltest</option><option>GFS</option><option>Präsentation</option></select>',
       f => { save(r => r.exam = f.k.value).then(renderWeek); }, 'Markieren');
   };
-  el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openTool(R.get(b.dataset.tool)));
+  el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openToolWindow(R.get(b.dataset.tool)));
   if ($('#dRelocate')) $('#dRelocate').onclick = () => relocate(l);
   if ($('#dUnmove')) $('#dUnmove').onclick = () => unmove(l.movedFrom ? R.get(l.id) : R.get(l.movedTo));
   if ($('#dGoMoved')) $('#dGoMoved').onclick = () => { selected = l.movedTo; weekStart = monday(parse(l.movedTo.slice(2, 12))); renderWeek(); };
@@ -633,6 +633,7 @@ function openLesson(id) {
     '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
     '<label class="f">Wichtige To-dos</label><div>' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="lsTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="lsTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
+    (!l.sub && toolsOfClass(l.cls).length ? '<label class="f">Tools ' + esc(cls(l.cls).name) + ' <small style="text-transform:none;letter-spacing:0">(neues Fenster)</small></label>' + toolBtns(toolsOfClass(l.cls)) : '') +
     '<label class="f">Kopieren & AirDrop</label>' + files.map(f => fl(f, false)).join('') + pickLabel('btn ghost small', '+ Datei', 'lsfile', ' style="margin-top:6px"') +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' + prevHTML(last)) +
     '</div></div>' +
@@ -648,7 +649,7 @@ function openLesson(id) {
   lesRefresh = reopen;
   const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
   $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
-  bindTodoEvents(d);
+  bindTodoEvents(d); bindToolWin(d);
   d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   d.querySelectorAll('[data-popen]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.popen); const blob = await getBlob(f.id); if (!blob) { toast('Datei fehlt auf diesem Gerät – bitte abgleichen'); return; } openBlob(blob, f.name); });
   d.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.pdel); await del(f); reopen(); toast('Datei entfernt', async () => { f.deleted = false; await put(f); openLesson(id); }); });
@@ -685,11 +686,13 @@ function renderToday() {
     '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + (dayHasStuff(d) ? '<i class="dot" aria-label="To-dos oder Kopien"></i>' : '') + '</button>'; }).join('') + '</div>' +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
     timelineHTML(day, lessons, isToday) + '</div>' +
+    (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(c => toolsOfClass(c).length); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + toolBtns(toolsOfClass(c)) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || emptyStamp('Nichts Dringendes ✓')) +
     '<div class="addline"><input class="t" id="hTodo" placeholder="' + (isToday ? 'To-do für heute …' : 'To-do für ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ' …') + '"><button class="btn" id="hTodoAdd">+</button></div></div>' +
     '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>').join('') || emptyStamp('Alles verteilt ✓')) + '</div></div></div>';
   el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => openLesson(r.dataset.goto));
+  bindToolWin(el);
   el.querySelectorAll('.tpause[data-duty]').forEach(r => r.onclick = () => { const [d, p] = r.dataset.duty.split(':'); editDuty(d, +p); });
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
@@ -781,7 +784,7 @@ function renderTools() {
     pickLabel('drop', 'HTML-Dateien aus dem Finder hierher ziehen oder hier tippen (mehrere auf einmal möglich)', 'tools', ' id="tDrop" style="display:block;margin-top:14px"') +
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
   bindPickers(el, { tools: fs => addTools(fs) });
-  el.querySelectorAll('[data-t]').forEach(t => { t.onclick = e => { if (e.target.closest('[data-ted]')) return; openTool(R.get(t.dataset.t)); }; t.onkeydown = e => { if (e.key === 'Enter') t.click(); }; });
+  el.querySelectorAll('[data-t]').forEach(t => { t.onclick = e => { if (e.target.closest('[data-ted]')) return; openToolWindow(R.get(t.dataset.t)); }; t.onkeydown = e => { if (e.key === 'Enter') t.click(); }; });
   el.querySelectorAll('[data-ted]').forEach(b => b.onclick = () => editTool(R.get(b.dataset.ted)));
 }
 async function addTools(list) {
@@ -815,12 +818,52 @@ async function openTool(t) {
   toolUrl = URL.createObjectURL(blob);
   $('#tfTitle').textContent = t.name; $('#tfFrame').src = toolUrl; $('#toolframe').hidden = false;
 }
+/* Tool in einem zweiten Browserfenster öffnen (Fenster sofort beim Tippen öffnen, sonst blockt der Browser) */
+function openToolWindow(t) {
+  if (!t) return; const w = window.open('', '_blank');
+  if (!w) { openTool(t); return; }
+  w.document.title = t.name; w.document.body.innerHTML = '<p style="font:16px system-ui;padding:20px">' + esc(t.name) + ' wird geöffnet …</p>';
+  getBlob(t.id).then(async blob => {
+    if (!blob) { w.close(); toast('Tool fehlt auf diesem Gerät – bitte abgleichen'); return; }
+    const html = await blob.text(); w.document.open(); w.document.write(html); w.document.close();
+    if (!w.document.title) w.document.title = t.name;
+  }).catch(() => { w.close(); openTool(t); });
+}
+const toolsOfClass = c => all('tool').filter(t => (t.classes || []).includes(c)).sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
+const toolBtns = list => '<div class="row toolrow">' + list.map(t => '<button class="btn ghost small" data-toolwin="' + esc(t.id) + '">✎ ' + esc(t.name) + ' ↗</button>').join('') + '</div>';
+const bindToolWin = root => root.querySelectorAll('[data-toolwin]').forEach(b => b.onclick = e => { e.stopPropagation(); openToolWindow(R.get(b.dataset.toolwin)); });
 function closeTool() { $('#toolframe').hidden = true; $('#tfFrame').src = 'about:blank'; }
 
 /* ---------- Abgleich (Sync-Datei) ---------- */
 const blobToDataURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
 const dataURLToBlob = async u => (await fetch(u)).blob();
 function deviceName() { return localStorage.getItem('tl-device') || (/iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Gerät'); }
+/* Verschlüsselung der Sync-Datei: AES-GCM 256, Schlüssel per PBKDF2-SHA256 aus dem Passwort */
+const KDF_ITER = 310000;
+const b64 = buf => { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+async function deriveKey(pw, salt, iter) { const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); }
+async function encryptText(text, pw) { const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)); const key = await deriveKey(pw, salt, KDF_ITER); const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)); return JSON.stringify({ app: 'tl-unterricht', enc: 'AES-GCM-256', kdf: 'PBKDF2-SHA256', iter: KDF_ITER, salt: b64(salt), iv: b64(iv), data: b64(ct) }); }
+async function decryptText(env, pw) { const key = await deriveKey(pw, unb64(env.salt), env.iter || KDF_ITER); const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, key, unb64(env.data)); return new TextDecoder().decode(pt); }
+const savedPw = () => localStorage.getItem('tl-syncpw') || '';
+function askPassword(mode) { // mode: 'export' (zweimal eingeben) oder 'import'
+  return new Promise(res => {
+    let done = false;
+    const d = dialog('<h2>' + (mode === 'export' ? 'Sync-Datei mit Passwort schützen' : 'Passwort der Sync-Datei') + '</h2>' +
+      '<p style="margin-top:0;font-size:14px">' + (mode === 'export' ? 'Die Datei wird verschlüsselt. Auf dem anderen Gerät brauchst du dasselbe Passwort. Ohne Passwort lässt sie sich nicht öffnen. Ein vergessenes Passwort kann niemand wiederherstellen.' : 'Diese Sync-Datei ist verschlüsselt.') + '</p>' +
+      '<label class="f">Passwort</label><input class="t" type="password" name="pw" autocomplete="off" value="' + esc(savedPw()) + '" required minlength="6">' +
+      (mode === 'export' ? '<label class="f">Passwort wiederholen</label><input class="t" type="password" name="pw2" autocomplete="off" value="' + esc(savedPw()) + '" required>' : '') +
+      '<label class="chk" style="border:0;margin-top:8px"><input type="checkbox" name="keep"' + (savedPw() ? ' checked' : '') + '><span class="tx">Auf diesem Gerät merken</span></label><p class="err" style="color:var(--shield);font-size:13px;margin:4px 0 0"></p>',
+      f => {
+        const pw = f.pw.value;
+        if (pw.length < 6) { f.querySelector('.err').textContent = 'Mindestens 6 Zeichen.'; return false; }
+        if (mode === 'export' && pw !== f.pw2.value) { f.querySelector('.err').textContent = 'Die Passwörter stimmen nicht überein.'; return false; }
+        if (f.keep.checked) localStorage.setItem('tl-syncpw', pw); else localStorage.removeItem('tl-syncpw');
+        done = true; res(pw);
+      }, mode === 'export' ? 'Verschlüsseln' : 'Öffnen');
+    d.addEventListener('close', () => { if (!done) res(null); }, { once: true });
+  });
+}
 async function buildSyncFile() {
   const recs = [...R.values()];
   const keys = await idbKeys('blobs'); const blobs = {};
@@ -831,15 +874,19 @@ async function buildSyncFile() {
   }
   const data = { app: 'tl-unterricht', version: APP_VERSION, exportedAt: new Date().toISOString(), device: deviceName(), records: recs, blobs };
   const d = new Date(); const name = 'Unterricht-Sync_' + iso(d) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + deviceName().normalize('NFD').replace(/[^\w-]/g, '') + '.json';
-  return new File([JSON.stringify(data)], name, { type: 'application/json' });
+  const pw = await askPassword('export'); if (!pw) return null;
+  toast('Sync-Datei wird verschlüsselt …');
+  return new File([await encryptText(JSON.stringify(data), pw)], name, { type: 'application/json' });
 }
 async function exportShare() {
-  toast('Sync-Datei wird erstellt …'); const file = await buildSyncFile();
-  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Unterricht-Sync' }); markExported(); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); } }
+  const file = await buildSyncFile(); if (!file) return;
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Unterricht-Sync' }); markExported(); } catch (e) { if (e.name === 'NotAllowedError') shareReady(file); else if (e.name !== 'AbortError') downloadFile(file); } }
   else { downloadFile(file); markExported(); }
 }
+// Dauert das Verschlüsseln zu lange, verweigert Safari das Teilen ohne neuen Tipp: dann einen Knopf anbieten
+function shareReady(file) { dialog('<h2>Sync-Datei ist bereit</h2><p style="margin-top:0">' + esc(file.name) + '</p>', () => { navigator.share({ files: [file], title: 'Unterricht-Sync' }).then(markExported).catch(() => { }); }, 'Teilen / AirDrop ⇪'); }
 async function exportSaveAs() {
-  const file = await buildSyncFile();
+  const file = await buildSyncFile(); if (!file) return;
   if (window.showSaveFilePicker) {
     try { const h = await showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Sync-Datei (JSON)', accept: { 'application/json': ['.json'] } }] }); const w = await h.createWritable(); await w.write(file); await w.close(); markExported(); toast('Gespeichert'); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); }
   } else if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); markExported(); } catch (e) { } } // iPad: „In Dateien sichern“
@@ -849,6 +896,14 @@ function downloadFile(file) { const u = URL.createObjectURL(file); const a = doc
 function markExported() { localStorage.setItem('tl-lastexport', Date.now()); renderSyncInfo(); }
 async function importSync(file) {
   let data; try { data = JSON.parse(await file.text()); } catch (e) { toast('Datei ist keine gültige Sync-Datei'); return; }
+  if (data.app === 'tl-unterricht' && data.enc) {
+    for (;;) {
+      let pw = savedPw();
+      if (!pw) pw = await askPassword('import'); if (!pw) return;
+      try { data = JSON.parse(await decryptText(data, pw)); break; }
+      catch (e) { if (pw === savedPw()) localStorage.removeItem('tl-syncpw'); toast('Passwort falsch. Bitte noch einmal versuchen.'); }
+    }
+  }
   if (data.app !== 'tl-unterricht' || !Array.isArray(data.records)) { toast('Das ist keine Sync-Datei dieser App'); return; }
   let neu = 0, upd = 0, kept = 0;
   for (const r of data.records) {
@@ -869,8 +924,9 @@ function renderSync() {
   const f = t => t ? new Date(t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie';
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Zoll & Grenze</span><h1>Abgleichen</h1></div></div>' +
     '<div class="cols"><div class="card"><span class="step">Stop 1 · Auf diesem Gerät (' + esc(deviceName()) + ')</span><h2>Sync-Datei senden</h2>' +
-    '<p style="margin-top:0">Packt alle Stunden, To-dos, Dateien' + (S.syncWithTools ? ' und Tools' : '') + ' in eine Datei. Schick sie per AirDrop an dein anderes Gerät.</p>' +
+    '<p style="margin-top:0">Packt alle Stunden, To-dos, Dateien' + (S.syncWithTools ? ' und Tools' : '') + ' in eine Datei, geschützt mit deinem Passwort. Schick sie per AirDrop an dein anderes Gerät.</p>' +
     '<div class="row"><button class="btn" id="sShare">Teilen / AirDrop ⇪</button><button class="btn ghost" id="sSave">Speichern unter …</button></div>' +
+    (savedPw() ? '<p class="note" style="margin:8px 0 0">🔒 Passwort ist auf diesem Gerät gemerkt. <button class="linkbtn" id="sForget">Vergessen</button></p>' : '<p class="note" style="margin:8px 0 0">🔒 Du wirst beim Senden nach dem Passwort gefragt.</p>') +
     '<label class="chk" style="border:0;margin-top:10px"><input type="checkbox" id="sTools"' + (S.syncWithTools ? ' checked' : '') + '><span class="tx">Tools mitschicken (macht die Datei größer, ca. 3 MB)</span></label>' +
     '<p class="note">Zuletzt gesendet: ' + f(le) + '</p></div>' +
     '<div class="card"><span class="step">Stop 2 · Auf dem anderen Gerät</span><h2>Sync-Datei laden</h2>' +
@@ -879,6 +935,7 @@ function renderSync() {
     '<p class="note">Zuletzt geladen: ' + f(ls) + (localStorage.getItem('tl-lastsync-from') ? ' (von ' + esc(localStorage.getItem('tl-lastsync-from')) + ')' : '') + '<br>Es wird zusammengeführt, nichts überschrieben: Pro Eintrag gewinnt die neuere Änderung. Auch Gelöschtes kommt mit.</p></div></div>' +
     '<div class="card"><span class="step">Tipp</span><p style="margin:0">Sende nach dem Abgleich auch in die Gegenrichtung, wenn du auf beiden Geräten etwas geändert hast. Die Sync-Datei ist zugleich deine Datensicherung. Speichere ab und zu eine Kopie mit „Speichern unter …“.</p></div>';
   $('#sShare').onclick = exportShare; $('#sSave').onclick = exportSaveAs;
+  if ($('#sForget')) $('#sForget').onclick = () => { localStorage.removeItem('tl-syncpw'); toast('Passwort vergessen'); render(); };
   bindPickers(el, { sync: fs => importSync(fs[0]) });
   $('#sTools').onchange = e => { S.syncWithTools = e.target.checked; put(S).then(render); };
 }
