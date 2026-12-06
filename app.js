@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.11.1';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -216,9 +216,11 @@ function toast(msg, undo) {
 /* ---------- Dialog ---------- */
 function dialog(html, onOk, okLabel = 'Speichern') {
   const d = $('#dlg'); d.classList.remove('wide');
-  d.innerHTML = '<form method="dialog">' + html + '<div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn" value="ok">' + esc(okLabel) + '</button></div></form>';
+  d.innerHTML = '<form method="dialog">' + html + '<div class="row end"><button type="button" class="btn ghost" data-cancel>Abbrechen</button><button class="btn" value="ok">' + esc(okLabel) + '</button></div></form>';
   const f = d.querySelector('form');
-  f.onsubmit = e => { if (e.submitter && e.submitter.value === 'ok') { e.preventDefault(); if (onOk(f) !== false) d.close(); } };
+  // Return/Enter auf der Tastatur löst „OK“ aus (früher wurde das als „Abbrechen“ gewertet)
+  f.onsubmit = e => { const sub = e.submitter; if (!sub || sub.value === 'ok') { e.preventDefault(); if (onOk(f) !== false) d.close(); } };
+  f.querySelector('[data-cancel]').onclick = () => d.close('cancel');
   d.showModal(); const first = d.querySelector('input,select,textarea'); if (first) setTimeout(() => first.focus(), 50);
   return d;
 }
@@ -979,11 +981,16 @@ async function importSync(file) {
     for (;;) {
       let pw = savedPw();
       if (!pw) pw = await askPassword('import'); if (!pw) return;
+      toast('Sync-Datei wird entschlüsselt …');
       try { data = JSON.parse(await decryptText(data, pw)); break; }
       catch (e) { if (pw === savedPw()) localStorage.removeItem('tl-syncpw'); toast('Passwort falsch. Bitte noch einmal versuchen.'); }
     }
   }
   if (data.app !== 'tl-unterricht' || !Array.isArray(data.records)) { toast('Das ist keine Sync-Datei dieser App'); return; }
+  toast('Wird abgeglichen …');
+  try { await mergeSync(data); } catch (e) { toast('Abgleich fehlgeschlagen: ' + (e.message || e)); }
+}
+async function mergeSync(data) {
   let neu = 0, upd = 0, kept = 0;
   for (const r of data.records) {
     const mine = R.get(r.id);
