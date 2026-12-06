@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.11.1';
+const APP_VERSION = '1.13.1';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -21,7 +21,7 @@ function defaultSettings() {
       { id: '10b', name: '10b', color: '#6a4c86', size: 28 },
       { id: '10ad', name: '10ad', color: '#26406b', size: 18 }
     ],
-    periods: [['7:45', '8:30'], ['8:35', '9:20'], ['9:40', '10:25'], ['10:30', '11:10'], ['11:10', '11:55'], ['12:10', '12:55'], ['13:00', '13:35']],
+    periods: [['7:45', '8:30'], ['8:35', '9:20'], ['9:40', '10:25'], ['10:30', '11:10'], ['11:10', '11:55'], ['12:10', '12:55'], ['13:00', '13:45']],
     slots: {
       '0-0': ['10a', 'KL'], '0-1': ['10a', 'WBS'], '0-3': ['7b', 'E'], '0-4': ['7b', 'E'],
       '1-1': ['7b', 'E'], '1-2': ['10a', 'E'], '1-3': ['8c', 'E'], '1-4': ['8c', 'E'], '1-5': ['10ad', 'Rel'], '1-6': ['10ad', 'Rel'],
@@ -237,9 +237,19 @@ function todoSub(t) {
   if (t.lessonId) { const l = R.get(t.lessonId); if (l) bits.push('Stunde ' + fmtShort(l.date)); }
   return bits.join(' · ');
 }
+// To-do aufteilen in Aufgabe (fett) und Zusatzinfo (normal), z. B. „AB kopieren (A3, doppelseitig)“
+function splitTodo(str) {
+  str = String(str || '').trim(); let m;
+  if ((m = /^(.{3,}?)\s*\(([^()]+)\)\s*$/.exec(str))) return { title: m[1], info: m[2] };
+  if ((m = /^(.{3,}?)\s+[–—-]\s+(.+)$/.exec(str))) return { title: m[1], info: m[2] };
+  if ((m = /^(.{3,60}?):\s+(.+)$/.exec(str))) return { title: m[1], info: m[2] };
+  return { title: str, info: '' };
+}
+const todoParts = t => t.info !== undefined ? { title: t.title, info: t.info || '' } : t.unitBatch ? splitTodo(t.title) : { title: t.title, info: '' };
 function todoRow(t, opts = {}) {
+  const tp = todoParts(t);
   return '<div class="chk' + (t.done ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><input type="checkbox"' + (t.done ? ' checked' : '') + ' aria-label="erledigt">' +
-    '<div class="tx">' + (t.star ? '<span class="star">★ </span>' : '') + '<b class="ti">' + esc(t.title) + '</b>' + (opts.compact ? '' : '<div class="sub">' + todoSub(t) + '</div>') + '</div>' +
+    '<div class="tx">' + (t.star ? '<span class="star">★ </span>' : '') + '<b class="ti">' + esc(tp.title) + '</b>' + (tp.info ? '<span class="tinfo">' + esc(tp.info) + '</span>' : '') + (opts.compact ? '' : '<div class="sub">' + todoSub(t) + '</div>') + '</div>' +
     '<button class="x" data-edit-todo="' + esc(t.id) + '" aria-label="bearbeiten">✎</button></div>';
 }
 async function toggleTodo(id, done) {
@@ -257,14 +267,15 @@ async function toggleTodo(id, done) {
 function editTodo(t, preset = {}) {
   const isNew = !t; t = t || { id: uid(), type: 'todo', title: '', done: false, ...preset };
   dialog('<h2>' + (isNew ? 'Neues To-do' : 'To-do bearbeiten') + '</h2>' +
-    '<label class="f">Was?</label><input class="t" name="title" required value="' + esc(t.title) + '">' +
+    '<label class="f">Was?</label><input class="t" name="title" required value="' + esc(todoParts(t).title) + '">' +
+    '<label class="f">Zusatzinfo (optional, nicht fett)</label><input class="t" name="info" placeholder="z. B. A3, doppelseitig, 28×" value="' + esc(todoParts(t).info) + '">' +
     '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Fällig</label><input class="t" type="date" name="due" value="' + esc(t.due || '') + '"></div>' +
     '<div style="flex:1"><label class="f">Klasse</label><select class="t" name="cls">' + clsOptions(t.cls) + '</select></div></div>' +
     '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Kategorie</label><select class="t" name="cat"><option value="">–</option>' + CATS.map(c => '<option' + (t.cat === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></div>' +
     '<div style="flex:1"><label class="f">Wiederholen</label><select class="t" name="repeat"><option value="">nie</option>' + DAYS_LONG.slice(0, 5).map((d, i) => '<option value="' + i + '"' + (String(t.repeat) === String(i) ? ' selected' : '') + '>jeden ' + d + '</option>').join('') + '</select></div></div>' +
     '<label class="chk" style="border:0"><input type="checkbox" name="star"' + (t.star ? ' checked' : '') + '><span class="tx">Wichtig ★</span></label>' +
     (isNew ? '' : '<button type="button" class="btn danger small" id="delTodo">To-do löschen</button>'),
-    f => { t.title = f.title.value.trim(); if (!t.title) return false; t.due = f.due.value; t.cls = f.cls.value; t.cat = f.cat.value; t.repeat = f.repeat.value === '' ? null : +f.repeat.value; t.star = f.star.checked; put(t).then(render); });
+    f => { t.title = f.title.value.trim(); if (!t.title) return false; t.info = f.info.value.trim(); t.due = f.due.value; t.cls = f.cls.value; t.cat = f.cat.value; t.repeat = f.repeat.value === '' ? null : +f.repeat.value; t.star = f.star.checked; put(t).then(render); });
   const db_ = $('#delTodo'); if (db_) db_.onclick = () => { del(t).then(render); $('#dlg').close(); toast('To-do gelöscht', () => { t.deleted = false; put(t).then(render); }); };
 }
 function bindTodoEvents(root) {
@@ -354,7 +365,7 @@ function renderWeekOverview(days) {
   el.innerHTML = '<span class="step">Woche im Überblick</span><p class="note" style="margin:2px 0 10px;border:0;padding:0">Tippe auf eine Stunde, um sie zu öffnen.</p>' +
     '<span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (todos.map(t => todoRow(t)).join('') || emptyStamp('Nichts offen ✓')) +
     '<div class="addline"><input class="t" id="wTodo" placeholder="To-do für diese Woche …" enterkeyhint="done"><button class="btn" id="wTodoAdd">+</button></div>' +
-    '<span class="step" style="margin-top:16px">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => { const ld = lessonDate(f.lessonId); return '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + (ld ? ' <small style="color:var(--muted)">' + fmtDay(ld) + '</small>' : '') + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>'; }).join('') || emptyStamp('Alles verteilt ✓'));
+    '<span class="step" style="margin-top:16px">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => { const ld = lessonDate(f.lessonId); return '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + (ld ? ' <small style="color:var(--muted)">' + fmtDay(ld) + '</small>' : '') + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '" aria-label="Öffnen" title="Öffnen">↗</button><button class="btn ghost small" data-share="' + esc(f.id) + '" aria-label="Teilen" title="Teilen">⇪</button></div>'; }).join('') || emptyStamp('Alles verteilt ✓'));
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(renderWeek); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(renderWeek); }); });
@@ -371,6 +382,7 @@ function renderDetail(l) {
     l.status === 'verlegt' ? '<button id="dGoMoved">Zur neuen Stunde</button><button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : l.movedFrom ? '<button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : '<button id="dRelocate">⇄ ' + (l.len > 1 ? 'Doppelstunde' : 'Stunde') + ' verlegen …</button>',
     nxt && !l.sub && l.status !== 'verlegt' ? '<button id="dMove">→ Inhalt in nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '',
     l.sub || l.status === 'verlegt' ? '' : pickLabel('menuitem', '⇣ Einheit ab hier einlesen …', 'unit'),
+    l.unitBatch ? '<button id="dUnitEdit">✎ Einheit „' + esc(l.unitTitle || '') + '“ bearbeiten …</button>' : '',
     l.unitBatch ? '<button id="dUnitDel" class="danger">Einheit „' + esc(l.unitTitle || '') + '“ entfernen …</button>' : '',
     l.status === 'verlegt' ? '' : '<button id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : '✎ Test / Klassenarbeit markieren') + '</button>'
   ].join('');
@@ -381,11 +393,11 @@ function renderDetail(l) {
     (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.sub ? '<span class="stamp">Vertretung</span>' + (l.forWhom ? ' <span style="font-size:13px;color:var(--muted)">für ' + esc(l.forWhom) + '</span>' : '') : '') + '</div>' +
     (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(unitLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
     (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(unitLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
-    '<button class="btn ghost openles" id="dOpen">▤ Stunde öffnen · Ablauf & Bemerkungen' + (l.plan || l.notes || planFilesOf(l.id).length ? ' <span class="stamp">notiert</span>' : '') + '</button>' +
+    '<button class="btn ghost openles" id="dOpen">▤ Ablauf & Bemerkungen' + (l.plan || l.notes || planFilesOf(l.id).length ? ' <span class="stamp">notiert</span>' : '') + '</button>' +
     '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
-    '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
+    '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
     pickLabel('btn ghost small', '+ Datei', 'lfile', ' style="margin-top:6px"') +
     (tools.length ? '<label class="f">Tools</label><div class="row">' + tools.map(t => '<button class="btn ghost small" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>' : '') +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
@@ -402,8 +414,16 @@ function renderDetail(l) {
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
+  if ($('#dUnitEdit')) $('#dUnitEdit').onclick = () => editUnit(l.unitBatch);
   if ($('#dUnitDel')) $('#dUnitDel').onclick = () => { if (confirmText('Einheit „' + (l.unitTitle || '') + '“ aus allen Stunden entfernen? Themen, Stundenverlauf, To-dos und Dateien der Einheit werden gelöscht.')) removeUnit(l.unitBatch); };
-  el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => save(r => r.status = b.dataset.s).then(renderWeek));
+  el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => {
+    if (b.dataset.s === 'ausgefallen' && l.unitBatch && l.status !== 'ausgefallen') {
+      dialog('<h2>Stunde entfällt</h2><p style="margin-top:0">Diese Stunde gehört zur Einheit „' + esc(l.unitTitle || '') + '“. Sollen ihr Inhalt und alle folgenden Stunden der Einheit samt To-dos und Dateien eine Stunde nach hinten rücken?</p><label class="chk" style="border:0"><input type="checkbox" name="shift" checked><span class="tx">Ja, Einheit nachrücken lassen</span></label>',
+        f => { if (f.shift.checked) cancelUnitLesson(l); else save(r => r.status = 'ausgefallen').then(renderWeek); }, 'Stunde entfällt');
+      return;
+    }
+    save(r => r.status = b.dataset.s).then(renderWeek);
+  });
   if ($('#dMove')) $('#dMove').onclick = () => moveToNext(l, nxt);
   if ($('#dExam')) $('#dExam').onclick = () => {
     if (l.exam) return save(r => r.exam = '').then(renderWeek);
@@ -513,6 +533,36 @@ function loadJsPDF() {
   if (window.jspdf) return Promise.resolve(window.jspdf.jsPDF);
   return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'vendor/jspdf.umd.min.js'; sc.onload = () => res(window.jspdf.jsPDF); sc.onerror = () => rej(new Error('PDF-Modul nicht geladen')); document.head.appendChild(sc); });
 }
+/* Stundenablauf: Phasen „5' **Einstieg** …“ mit Uhrzeiten anzeigen */
+function planToText(a) {
+  if (!Array.isArray(a)) return String(a);
+  return a.map(ph => {
+    if (typeof ph === 'string') return ph;
+    const head = (ph.minuten ? ph.minuten + "' " : '') + '**' + (ph.phase || '') + '**' + (ph.sozialform ? ' · ' + ph.sozialform : '');
+    const body = [].concat(ph.inhalt || []).map(String);
+    return [head, ...body, ph.material ? 'Material: ' + ph.material : '', ph.hinweis ? 'Hinweis: ' + ph.hinweis : ''].filter(Boolean).join('\n');
+  }).join('\n\n');
+}
+const PHASE_RE = /^\s*(\d{1,3})\s*(?:'|’|′|min\.?|Min\.?)\s*[-–:]?\s*(.*)$/;
+const inl = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+const hm = m => Math.floor(m / 60) + ':' + pad(m % 60);
+function planHTML(text, l) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const pers = S.periods.slice(l.p, l.p + (l.len || 1)).map(p => [toMin(p[0]), toMin(p[1])]);
+  const total = pers.reduce((a, p) => a + p[1] - p[0], 0);
+  let cur = pers.length ? pers[0][0] : 0, pi = 0, sum = 0;
+  const advance = mins => { let rest = mins; while (rest > 0) { const end = pers[pi] ? pers[pi][1] : Infinity; if (cur + rest <= end) { cur += rest; rest = 0; } else { rest -= end - cur; pi++; if (!pers[pi]) { cur = end + rest; rest = 0; } else cur = pers[pi][0]; } } };
+  const blocks = []; let b = null;
+  for (const ln of lines) {
+    const m = PHASE_RE.exec(ln);
+    if (m) { const mins = +m[1]; if (pers[pi] && cur >= pers[pi][1] && pers[pi + 1]) { pi++; cur = pers[pi][0]; } const from = cur; advance(mins); sum += mins; b = { time: hm(from) + '–' + hm(cur), mins, lines: [m[2]] }; blocks.push(b); }
+    else { if (!b) { b = { time: '', lines: [] }; blocks.push(b); } b.lines.push(ln); }
+  }
+  const body = ls => { const out = []; let para = []; const flush = () => { if (para.length) out.push('<p>' + para.join('<br>') + '</p>'); para = []; };
+    ls.forEach((x, i) => { if (!x.trim()) { flush(); return; } if (/^(Material|Hinweis|Tipp|HA|Hausaufgabe):/i.test(x.trim())) { flush(); out.push('<p class="pmeta">' + inl(x.trim()) + '</p>'); return; } para.push(i === 0 && x ? inl(x) : inl(x.replace(/^\s*[-•]\s*/, '• '))); }); flush(); return out.join(''); };
+  return '<div class="plan">' + blocks.map(bl => '<div class="ph' + (bl.time ? '' : ' intro') + '">' + (bl.time ? '<div class="pt">' + bl.time + '<small>' + bl.mins + ' min</small></div>' : '') + '<div class="pb">' + body(bl.lines) + '</div></div>').join('') +
+    (sum ? '<div class="psum' + (sum !== total ? ' off' : '') + '">Geplant ' + sum + ' min · Stunde ' + total + ' min</div>' : '') + '</div>';
+}
 /* ---------- Unterrichtseinheit einlesen (ZIP mit einheit.json, Format: Einheiten-Format.md) ---------- */
 function loadFflate() {
   if (window.fflate) return Promise.resolve(window.fflate);
@@ -565,8 +615,8 @@ async function applyUnit(m, targets, getFile) {
   const batch = uid(), title = m.titel || 'Einheit'; let nf = 0;
   for (let i = 0; i < targets.length; i++) {
     const l = targets[i], st = m.stunden[i];
-    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = String(st.ablauf); if (st.test) rec.exam = String(st.test); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
-    for (const t of st.todos || []) await put({ id: uid(), type: 'todo', title: String(t), done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch });
+    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = planToText(st.ablauf); if (st.test) rec.exam = String(st.test); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    for (const t of st.todos || []) { const tp = typeof t === 'object' && t ? { title: String(t.aufgabe || t.text || ''), info: String(t.info || '') } : splitTodo(t); await put({ id: uid(), type: 'todo', title: tp.title, info: tp.info, done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch }); }
     for (const df of st.dateien || []) {
       const data = getFile(df.pfad); if (!data) continue;
       const name = String(df.pfad).split('/').pop(), mime = mimeOf(name), id = uid();
@@ -577,6 +627,83 @@ async function applyUnit(m, targets, getFile) {
   }
   selected = targets[0].id; weekStart = monday(parse(targets[0].date)); go('woche'); renderBadges();
   toast('„' + title + '“ auf ' + targets.length + ' Stunden verteilt' + (nf ? ', ' + nf + ' Dateien' : ''), () => removeUnit(batch, true));
+}
+/* Einheit nachträglich ändern: Inhalte (Thema, Ablauf, Test, To-dos, Dateien) neu auf die Stunden der Klasse verteilen */
+const lessonItems = id => [...R.values()].filter(r => !r.deleted && (r.type === 'todo' || r.type === 'file' || r.type === 'planfile') && r.lessonId === id);
+function unitLessons(batch) { return [...R.values()].filter(r => r.type === 'lesson' && !r.deleted && r.unitBatch === batch).sort((a, b) => a.date.localeCompare(b.date) || a.p - b.p); }
+function unitContents(batch) { return unitLessons(batch).map(r => ({ topic: r.topic || '', plan: r.plan || '', exam: r.exam || '', items: lessonItems(r.id).map(x => x.id) })); }
+function unitSlots(batch, n) {
+  const ls = unitLessons(batch); if (!ls.length) return [];
+  const first = lessonFromId(ls[0].id) || ls[0], out = [];
+  for (const d of schoolDaysFrom(first.date)) {
+    for (const x of lessonsOfDay(d)) {
+      if (x.cls !== first.cls || x.subj !== first.subj || x.status === 'verlegt' || x.status === 'ausgefallen' || x.sub) continue;
+      if (d === first.date && x.p < first.p) continue;
+      if (x.topic && x.unitBatch !== batch) continue; // fremde Inhalte nicht überschreiben
+      out.push(x); if (out.length >= n) return out;
+    }
+  }
+  return out;
+}
+async function relayoutUnit(batch, contents, title) {
+  const old = unitLessons(batch); if (!old.length) return [];
+  title = title || old[0].unitTitle || 'Einheit';
+  const targets = unitSlots(batch, contents.length);
+  for (const r of old) { r.topic = ''; r.plan = ''; r.exam = ''; delete r.unitBatch; delete r.unitTitle; await put(r); }
+  for (let i = 0; i < contents.length; i++) {
+    const c = contents[i], t = targets[i];
+    if (!t) { for (const id of c.items) { const x = R.get(id); if (x && x.type === 'todo') { x.lessonId = ''; await put(x); } } continue; } // kein Termin mehr: To-dos bleiben ohne Stunde erhalten
+    const rec = ensureLesson(t); rec.topic = c.topic; rec.plan = c.plan; rec.exam = c.exam; rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    for (const id of c.items) { const x = R.get(id); if (!x || x.deleted) continue; x.lessonId = t.id; if (x.type === 'todo') x.due = t.date; await put(x); }
+  }
+  return targets;
+}
+async function cancelUnitLesson(l) {
+  const rec = ensureLesson(l); rec.status = 'ausgefallen'; await put(rec);
+  const contents = unitContents(l.unitBatch); // die ausgefallene Stunde behält ihren Platz in der Reihenfolge, wird aber nicht mehr belegt
+  const t = await relayoutUnit(l.unitBatch, contents);
+  renderWeek(); toast(t.length < contents.length ? 'Stunde entfällt. Die Einheit rückt nach, ' + (contents.length - t.length) + ' Stunde(n) haben keinen Termin mehr.' : 'Stunde entfällt. Die folgenden Stunden der Einheit sind nachgerückt.');
+}
+function editUnit(batch) {
+  const ls = unitLessons(batch); if (!ls.length) return;
+  let title = ls[0].unitTitle || 'Einheit';
+  const st = unitContents(batch).map(c => ({ ...c, removed: false }));
+  const d = dialog('<h2>Einheit bearbeiten</h2><label class="f">Titel</label><input class="t" name="title" value="' + esc(title) + '">' +
+    '<label class="f">Stunden (Reihenfolge = Unterrichtsreihenfolge)</label><div id="ueList" class="uprev uedit"></div>' +
+    '<button type="button" class="btn ghost small" id="ueAdd" style="margin-top:8px">+ Stunde am Ende</button>' +
+    '<p class="note" style="margin:6px 0 0">Gelöschte Stunden nehmen ihre To-dos und Dateien mit. Ausgefallene Stunden und Ferien werden übersprungen.</p>',
+    f => {
+      const keep = st.filter(c => !c.removed), gone = st.filter(c => c.removed);
+      if (gone.some(c => c.items.length) && !confirmText(gone.length + ' Stunde(n) mit To-dos oder Dateien löschen?')) return false;
+      const ttl = f.title.value.trim() || title;
+      (async () => {
+      for (const c of gone) for (const id of c.items) { const x = R.get(id); if (x) { await del(x); if (x.type !== 'todo') await delBlob(x.id); } }
+      if (!keep.length) { await removeUnit(batch); return; }
+      await relayoutUnit(batch, keep, ttl);
+      renderWeek(); toast('Einheit aktualisiert');
+      })();
+    }, 'Übernehmen');
+  d.classList.add('wide');
+  const draw = () => {
+    const keep = st.filter(c => !c.removed), slots = unitSlots(batch, keep.length); let k = 0;
+    $('#ueList').innerHTML = st.map((c, i) => {
+      const t = c.removed ? null : slots[k++];
+      return '<div class="urow' + (c.removed ? ' gone' : '') + '"><span class="un">' + (c.removed ? '–' : k + '.') + '</span><span class="ud">' + (c.removed ? 'wird gelöscht' : t ? esc(fmtDay(t.date) + ', ' + perLabel(t)) : '<i style="color:var(--shield)">kein Termin</i>') + '</span>' +
+        '<input class="t ut" data-i="' + i + '" value="' + esc(c.topic) + '" placeholder="Thema"' + (c.removed ? ' disabled' : '') + '>' +
+        '<span class="ubtns">' + (c.items.length ? '<span class="uf">⎘ ' + c.items.length + '</span>' : '') +
+        (c.removed ? '<button type="button" class="btn ghost small" data-undo="' + i + '">Zurück</button>' :
+        '<button type="button" class="btn ghost small" data-up="' + i + '" aria-label="nach oben"' + (i ? '' : ' disabled') + '>↑</button><button type="button" class="btn ghost small" data-down="' + i + '" aria-label="nach unten"' + (i < st.length - 1 ? '' : ' disabled') + '>↓</button><button type="button" class="btn ghost small" data-ins="' + i + '" aria-label="Stunde danach einfügen" title="Stunde danach einfügen">+</button><button type="button" class="btn ghost small danger" data-rm="' + i + '" aria-label="Stunde löschen">✕</button>') + '</span></div>';
+    }).join('');
+    $('#ueList').querySelectorAll('[data-i]').forEach(inp => inp.oninput = () => { st[+inp.dataset.i].topic = inp.value; });
+    const on = (a, fn) => $('#ueList').querySelectorAll('[data-' + a + ']').forEach(b => b.onclick = () => { fn(+b.dataset[a]); draw(); });
+    on('up', i => { [st[i - 1], st[i]] = [st[i], st[i - 1]]; });
+    on('down', i => { [st[i + 1], st[i]] = [st[i], st[i + 1]]; });
+    on('ins', i => { st.splice(i + 1, 0, { topic: 'Übung', plan: '', exam: '', items: [], removed: false }); });
+    on('rm', i => { if (!st[i].items.length && !st[i].plan && !st[i].topic) st.splice(i, 1); else st[i].removed = true; });
+    on('undo', i => { st[i].removed = false; });
+  };
+  $('#ueAdd').onclick = () => { st.push({ topic: '', plan: '', exam: '', items: [], removed: false }); draw(); const ins = $('#ueList').querySelectorAll('input'); ins[ins.length - 1].focus(); };
+  draw();
 }
 async function removeUnit(batch, quiet) {
   for (const r of [...R.values()]) {
@@ -700,12 +827,14 @@ function openLesson(id) {
   const l = lessonFromId(id); if (!l) return;
   const d = $('#lesdlg'); d.style.setProperty('--c', color(l.cls));
   const todos = todosOfLesson(l.id), files = filesOfLesson(l.id), plans = planFilesOf(l.id), last = l.sub ? null : lastWithTopic(l);
-  const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '</span>' + (plan ? '<button class="btn ghost small" data-popen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : '<button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>') + '</div>';
+  const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span>' + (plan ? '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>') + '</div>';
   const keep = d.open ? d.querySelector('.sheetbody').scrollTop : 0;
   d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
     '<div class="sheetbody"><div class="sheetcol">' +
     '<label class="f" for="lsTopic">Grobthema</label><input class="t" id="lsTopic" value="' + esc(l.topic || '') + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
-    '<label class="f" for="lsPlan">Stundenablauf</label><textarea class="t" id="lsPlan" rows="11" placeholder="Einstieg …&#10;Erarbeitung …&#10;Sicherung …&#10;Hausaufgabe …">' + esc(l.plan || '') + '</textarea>' +
+    '<div class="lhead"><label class="f" for="lsPlan">Stundenablauf</label>' + (l.plan ? '<button type="button" class="btn ghost small" id="lsPlanEdit">✎ Bearbeiten</button>' : '') + '</div>' +
+    (l.plan ? '<div id="lsPlanView">' + planHTML(l.plan, l) + '</div>' : '') +
+    '<textarea class="t" id="lsPlan" rows="11"' + (l.plan ? ' hidden' : '') + ' placeholder="5\' **Einstieg** Bildimpuls&#10;&#10;15\' **Erarbeitung** Text S. 42&#10;Material: Buch&#10;&#10;Mit Minuten am Zeilenanfang rechnet die App die Uhrzeiten aus.">' + esc(l.plan || '') + '</textarea>' +
     plans.map(f => fl(f, true)).join('') + pickLabel('btn ghost small', '+ Datei zum Ablauf', 'lsplan', ' style="margin-top:6px"') +
     '</div><div class="sheetcol">' +
     '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
@@ -723,13 +852,13 @@ function openLesson(id) {
   $('#lsTopic').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
   const grow = t => { t.style.height = 'auto'; t.style.height = Math.max(t.scrollHeight + 2, t.id === 'lsPlan' ? 240 : 120) + 'px'; };
   d.querySelectorAll('textarea').forEach(t => { t.addEventListener('input', () => grow(t)); });
+  if ($('#lsPlanEdit')) $('#lsPlanEdit').onclick = () => { const ta = $('#lsPlan'), v = $('#lsPlanView'); if (ta.hidden) { ta.hidden = false; v.hidden = true; grow(ta); ta.focus(); $('#lsPlanEdit').textContent = '✓ Fertig'; } else { flush().then(() => { v.innerHTML = planHTML(ta.value, l); ta.hidden = true; v.hidden = false; $('#lsPlanEdit').textContent = '✎ Bearbeiten'; }); } };
   const reopen = () => flush().then(() => openLesson(id));
   lesRefresh = reopen;
   const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
   $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(d); bindToolWin(d);
   d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  d.querySelectorAll('[data-popen]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.popen); const blob = await getBlob(f.id); if (!blob) { toast('Datei fehlt auf diesem Gerät – bitte abgleichen'); return; } openBlob(blob, f.name); });
   d.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.pdel); await del(f); reopen(); toast('Datei entfernt', async () => { f.deleted = false; await put(f); openLesson(id); }); });
   bindPickers(d, {
     lsplan: async fs => { await flush(); await put(ensureLesson(l)); for (const file of fs) { const fid = uid(); await putBlob(fid, file); await put({ id: fid, type: 'planfile', name: file.name, mime: file.type || '', size: file.size, lessonId: l.id, addedAt: Date.now() }); } toast(fs.length === 1 ? 'Datei zum Ablauf gespeichert' : fs.length + ' Dateien gespeichert'); openLesson(id); },
@@ -768,7 +897,7 @@ function renderToday() {
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || emptyStamp('Nichts Dringendes ✓')) +
     '<div class="addline"><input class="t" id="hTodo" placeholder="' + (isToday ? 'To-do für heute …' : 'To-do für ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ' …') + '"><button class="btn" id="hTodoAdd">+</button></div></div>' +
-    '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-share="' + esc(f.id) + '">⇪</button></div>').join('') || emptyStamp('Alles verteilt ✓')) + '</div></div></div>';
+    '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '" aria-label="Öffnen" title="Öffnen">↗</button><button class="btn ghost small" data-share="' + esc(f.id) + '" aria-label="Teilen" title="Teilen">⇪</button></div>').join('') || emptyStamp('Alles verteilt ✓')) + '</div></div></div>';
   el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => openLesson(r.dataset.goto));
   bindToolWin(el);
   el.querySelectorAll('.tpause[data-duty]').forEach(r => r.onclick = () => { const [d, p] = r.dataset.duty.split(':'); editDuty(d, +p); });
@@ -821,6 +950,16 @@ async function shareFile(f) {
   const file = new File([blob], f.name, { type: f.mime || blob.type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: f.name }); } catch (e) { if (e.name !== 'AbortError') openBlob(blob); } }
   else openBlob(blob, f.name);
+}
+// Datei öffnen: Fenster sofort beim Tippen öffnen (sonst blockt Safari), dann die Datei hineinladen
+function openFileById(id) {
+  const f = R.get(id); if (!f) return;
+  const w = window.open('', '_blank');
+  getBlob(id).then(blob => {
+    if (!blob) { if (w) w.close(); toast('Datei fehlt auf diesem Gerät – bitte abgleichen'); return; }
+    const u = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: f.mime || mimeOf(f.name) }));
+    if (w) { w.location.href = u; setTimeout(() => URL.revokeObjectURL(u), 120000); } else openBlob(blob, f.name);
+  });
 }
 function openBlob(blob, name) { const u = URL.createObjectURL(blob); const w = window.open(u, '_blank'); if (!w) { const a = document.createElement('a'); a.href = u; a.download = name || 'datei'; a.click(); } setTimeout(() => URL.revokeObjectURL(u), 60000); }
 function renderFiles() {
@@ -1075,6 +1214,8 @@ async function init() {
   db = await openDB();
   for (const r of await idbGetAll('records')) R.set(r.id, r);
   S = R.get('settings');
+  // Korrektur 1.13.1: 7. Stunde endet um 13:45 (einmalig, nur wenn noch der alte Standardwert drinsteht)
+  if (S && S.periods && S.periods[6] && S.periods[6][0] === '13:00' && S.periods[6][1] === '13:35' && !localStorage.getItem('tl-fix-p7')) { S.periods[6][1] = '13:45'; localStorage.setItem('tl-fix-p7', '1'); await put(S); }
   if (!S) { S = defaultSettings(); await tx('records', 'readwrite', s => s.put(S)); R.set('settings', S); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
   // Navigation
@@ -1100,6 +1241,8 @@ async function init() {
   document.addEventListener('dragenter', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { dragDepth++; mark(true); } });
   document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; mark(false); } });
   document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('click', e => { const b = e.target.closest('[data-fopen]'); if (b) { e.preventDefault(); e.stopPropagation(); openFileById(b.dataset.fopen); } }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-fopen]')) openFileById(e.target.dataset.fopen); });
   document.addEventListener('drop', async e => {
     e.preventDefault(); dragDepth = 0; mark(false);
     const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
