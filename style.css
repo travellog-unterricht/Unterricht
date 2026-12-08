@@ -438,3 +438,19 @@ dialog.media .mhead{display:flex;align-items:center;gap:10px;margin-bottom:12px;
 dialog.media .mhead b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--f-mono)}
 dialog.media audio{width:100%}
 dialog.media video{width:100%;max-height:70vh;background:#000;border-radius:4px}
+/* 1.21 Aufräumen */
+.cleanup{margin-top:16px}
+.cleanup .usage{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 16px;margin:6px 0 4px}
+.cleanup .usage div{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:14px}
+.cleanup .usage b{font-family:var(--f-mono)}
+.cleanup .fileline .n,.pline .n{font-family:var(--f-mono);font-size:13px;color:var(--muted);white-space:nowrap}
+.purgelist{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:var(--r);padding:2px 10px}
+.pline{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line);cursor:pointer}
+.pline:last-child{border-bottom:0}
+.pline input{width:21px;height:21px;accent-color:var(--bus);flex:none}
+.pline .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pline .nm small{display:block;color:var(--muted);font-size:12px}
+.bkhint{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:10px;border-left:3px solid var(--shield);background:var(--surface2);font-size:13px}
+.bkhint span{flex:1;min-width:200px}
+.nm.gone{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
+.nm.gone small{text-decoration:none;display:inline-block}

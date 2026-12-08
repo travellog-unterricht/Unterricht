@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.20.0';
+const APP_VERSION = '1.21.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -199,8 +199,8 @@ async function playMedia(id) {
   d.onclose = stop; $('#mdClose').onclick = () => d.close();
   if (d.open) d.close(); d.onclose = stop; d.showModal();
 }
-const fileBtns = f => isMedia(f) ? '<button class="btn small" data-play="' + esc(f.id) + '">▶ Abspielen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>' : '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>';
-const fileName = f => '<span class="nm fopen" role="button" tabindex="0" title="' + (isMedia(f) ? 'Abspielen" data-play="' : 'Öffnen" data-fopen="') + esc(f.id) + '">' + esc(f.name) + '</span>';
+const fileBtns = f => f.purged ? '' : isMedia(f) ? '<button class="btn small" data-play="' + esc(f.id) + '">▶ Abspielen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>' : '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>';
+const fileName = f => f.purged ? '<span class="nm gone" title="Beim Aufräumen entfernt">' + esc(f.name) + ' <small>· Datei entfernt</small></span>' : '<span class="nm fopen" role="button" tabindex="0" title="' + (isMedia(f) ? 'Abspielen" data-play="' : 'Öffnen" data-fopen="') + esc(f.id) + '">' + esc(f.name) + '</span>';
 const planFilesOf = id => all('planfile').filter(f => f.lessonId === id);
 const prevHTML = last => last ? '<div class="prev"><b>' + fmtDay(last.date) + '</b>' + (last.topic ? esc(last.topic) : '<i>ohne Thema</i>') + (last.notes ? '<span class="pnote"><b>Bemerkung</b>' + esc(last.notes) + '</span>' : '') + '</div>' : '<div class="prev"><b>–</b>noch nichts eingetragen</div>';
 function upcomingLessonsOf(clsId, n = 12) { const out = []; for (const d of schoolDaysFrom(todayIso())) { for (const l of lessonsOfDay(d)) if (!clsId || l.cls === clsId) out.push(l); if (out.length >= n) break; } return out.slice(0, n); }
@@ -236,7 +236,7 @@ let lesRefresh = null;
 function renderBadges() {
   const open = all('todo').filter(t => !t.done && t.due && t.due <= todayIso()).length;
   $('#bTodo').textContent = open || ''; $('#bTodo').hidden = !open;
-  const f = all('file').filter(f => !f.distributed && !isMedia(f)).length;
+  const f = all('file').filter(f => !f.distributed && !isMedia(f) && !f.purged).length;
   $('#bFiles').textContent = f || ''; $('#bFiles').hidden = !f;
 }
 function renderSyncInfo() {
@@ -403,7 +403,7 @@ function renderWeekOverview(days) {
   const d0 = days[0], d4 = days[4], td = todayIso();
   const lessonDate = id => (lessonFromId(id) || R.get(id) || {}).date || '';
   const todos = all('todo').filter(t => !t.done && ((t.due && t.due <= d4 && (t.due >= d0 || t.due < td || t.star)) || (t.star && !t.due))).sort((a, b) => (b.star ? 1 : 0) - (a.star ? 1 : 0) || (a.due || '9').localeCompare(b.due || '9'));
-  const files = all('file').filter(f => { if (f.distributed || isMedia(f)) return false; const ld = lessonDate(f.lessonId); return !f.lessonId ? true : (ld >= d0 && ld <= d4) || ld < td; }).sort((a, b) => lessonDate(a.lessonId).localeCompare(lessonDate(b.lessonId)));
+  const files = all('file').filter(f => { if (f.distributed || isMedia(f) || f.purged) return false; const ld = lessonDate(f.lessonId); return !f.lessonId ? true : (ld >= d0 && ld <= d4) || ld < td; }).sort((a, b) => lessonDate(a.lessonId).localeCompare(lessonDate(b.lessonId)));
   el.innerHTML = '<span class="step">Woche im Überblick</span><p class="note" style="margin:2px 0 10px;border:0;padding:0">Tippe auf eine Stunde, um sie zu öffnen.</p>' +
     '<span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (todos.map(t => todoRow(t)).join('') || emptyStamp('Nichts offen ✓')) +
     '<div class="addline"><input class="t" id="wTodo" placeholder="To-do für diese Woche …" enterkeyhint="done"><button class="btn" id="wTodoAdd">+</button></div>' +
@@ -590,6 +590,51 @@ async function applyClsSubj(l, c, subj, changed) {
   }
   for (const x of [...all('todo'), ...all('file'), ...all('planfile')]) if (ids.includes(x.lessonId) && x.cls !== c && 'cls' in x) { x.cls = c; await put(x); }
   toast(changed ? 'Stunde geändert: ' + cls(c).name + ' ' + subjName(subj) : 'Wie im Stundenplan');
+}
+/* Aufräumen (1.21): verbrauchte Dateien = Stunde liegt mehr als 2 Wochen zurück */
+const CLEAN_DAYS = 14;
+const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(b >= 10485760 ? 0 : 1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+const lessonDateOf = id => (lessonFromId(id) || R.get(id) || {}).date || '';
+function usedUpFiles() {
+  const lim = new Date(); lim.setDate(lim.getDate() - CLEAN_DAYS); const li = iso(lim);
+  return [...all('file'), ...all('planfile')].filter(f => !f.purged && f.lessonId && (() => { const d = lessonDateOf(f.lessonId); return d && d < li; })())
+    .sort((a, b) => lessonDateOf(a.lessonId).localeCompare(lessonDateOf(b.lessonId)) || a.name.localeCompare(b.name));
+}
+async function sizeOf(r) { if (r.size) return r.size; const b = await getBlob(r.id); return b ? b.size : 0; }
+async function fillCleanup() {
+  const el = $('#fClean'); if (!el) return;
+  const recs = [...R.values()].filter(r => !r.deleted && !r.purged && ['file', 'planfile', 'tool', 'holimg'].includes(r.type));
+  const cats = [['Kopieren & AirDrop', r => r.type === 'file' && !isMedia(r)], ['Audio & Video', r => r.type === 'file' && isMedia(r)], ['Ablauf-Dateien', r => r.type === 'planfile'], ['Tools', r => r.type === 'tool'], ['Ferienbilder', r => r.type === 'holimg']];
+  const sz = {}; for (const r of recs) sz[r.id] = await sizeOf(r);
+  if (!$('#fClean')) return;
+  const total = Object.values(sz).reduce((a, b) => a + b, 0);
+  const big = recs.filter(r => r.type === 'file' || r.type === 'planfile').sort((a, b) => sz[b.id] - sz[a.id]).slice(0, 5);
+  const used = usedUpFiles(), usedB = used.reduce((a, f) => a + (sz[f.id] || f.size || 0), 0);
+  el.innerHTML = '<span class="step">Aufräumen</span><h2>Speicherplatz · ' + fmtSize(total) + '</h2>' +
+    '<div class="usage">' + cats.map(([n, fn]) => { const b = recs.filter(fn).reduce((a, r) => a + sz[r.id], 0); return b ? '<div><span>' + n + '</span><b>' + fmtSize(b) + '</b></div>' : ''; }).join('') + '</div>' +
+    (big.length ? '<label class="f">Größte Dateien</label>' + big.map(f => { const d = lessonDateOf(f.lessonId); return '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + (d ? ' <small style="color:var(--muted)">' + fmtDay(d) + '</small>' : '') + '</span><span class="n">' + fmtSize(sz[f.id]) + '</span><button class="btn ghost small danger" data-cdel="' + esc(f.id) + '" aria-label="Datei löschen">✕</button></div>'; }).join('') : '') +
+    '<div class="row" style="margin-top:12px;align-items:center"><button class="btn" id="cPurge"' + (used.length ? '' : ' disabled') + '>Verbrauchte Dateien entfernen</button><span class="note" style="margin:0">' + (used.length ? used.length + ' Datei' + (used.length > 1 ? 'en' : '') + ' aus Stunden vor mehr als 2 Wochen · ' + fmtSize(usedB) : 'Keine Dateien aus Stunden vor mehr als 2 Wochen.') + '</span></div>' +
+    '<p class="note">Tools und Dateien ohne Stunde bleiben immer erhalten. In der Stunde bleibt der Dateiname stehen.</p>';
+  el.querySelectorAll('[data-cdel]').forEach(b => b.onclick = () => { const f = R.get(b.dataset.cdel); del(f).then(render); toast('Datei gelöscht', () => { f.deleted = false; put(f).then(render); }); setTimeout(() => { if (R.get(f.id)?.deleted) delBlob(f.id); }, 7000); });
+  if (used.length) $('#cPurge').onclick = () => purgeDialog(used, sz);
+}
+function purgeDialog(used, sz) {
+  const lb = +localStorage.getItem('tl-lastbackup') || 0, days = lb ? Math.floor((Date.now() - lb) / 864e5) : null;
+  dialog('<h2>Verbrauchte Dateien entfernen</h2><p style="margin-top:0">Abgehakte Dateien werden gelöscht. Nimm den Haken weg bei allem, was bleiben soll.</p>' +
+    '<div class="purgelist">' + used.map(f => { const d = lessonDateOf(f.lessonId), l = lessonFromId(f.lessonId); return '<label class="pline"><input type="checkbox" name="pf" value="' + esc(f.id) + '"' + (f.keep ? '' : ' checked') + '><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm">' + esc(f.name) + '<small>' + fmtDay(d) + (l ? ' · ' + esc(cls(l.cls).name) : '') + (f.type === 'planfile' ? ' · Ablauf' : '') + '</small></span><span class="n">' + fmtSize(sz[f.id] || f.size || 0) + '</span></label>'; }).join('') + '</div>' +
+    '<p class="note" id="pSum"></p>' +
+    '<div class="bkhint"><span>' + (days === null ? 'Du hast noch keine vollständige Sicherung gespeichert.' : 'Letzte vollständige Sicherung vor ' + days + ' Tag' + (days === 1 ? '' : 'en') + '.') + ' Das Entfernen lässt sich nicht rückgängig machen.</span><button type="button" class="btn ghost small" id="pBackup">Erst Sicherung speichern</button></div>',
+    async f => {
+      const ids = new Set([...f.querySelectorAll('[name=pf]')].filter(c => c.checked).map(c => c.value)); let n = 0, b = 0;
+      for (const x of used) {
+        if (ids.has(x.id)) { b += sz[x.id] || x.size || 0; await delBlob(x.id); x.purged = true; x.purgedAt = Date.now(); delete x.keep; if (x.type === 'file') x.distributed = true; await put(x); n++; }
+        else if (!x.keep) { x.keep = true; await put(x); }
+      }
+      render(); toast(n ? n + ' Datei' + (n > 1 ? 'en' : '') + ' entfernt · ' + fmtSize(b) + ' frei' : 'Nichts entfernt');
+    }, 'Entfernen');
+  const upd = () => { const c = [...document.querySelectorAll('#dlg [name=pf]')].filter(x => x.checked); $('#pSum').textContent = c.length + ' von ' + used.length + ' ausgewählt · ' + fmtSize(c.reduce((a, x) => a + (sz[x.value] || 0), 0)) + ' werden frei.'; };
+  document.querySelectorAll('#dlg [name=pf]').forEach(c => c.onchange = upd); upd();
+  $('#pBackup').onclick = async () => { $('#dlg').close(); await exportSaveAs('alles'); setTimeout(() => { if (!$('#dlg').open) purgeDialog(usedUpFiles(), sz); }, 300); };
 }
 async function moveToNext(l, nxt) {
   const src = ensureLesson(l), dst = ensureLesson(nxt);
@@ -910,7 +955,7 @@ function openLesson(id) {
   const l = lessonFromId(id); if (!l) return;
   const d = $('#lesdlg'); d.style.setProperty('--c', color(l.cls));
   const todos = todosOfLesson(l.id), files = filesOfLesson(l.id), plans = planFilesOf(l.id), last = l.sub ? null : lastWithTopic(l);
-  const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span>' + (plan ? '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span>' : fileName(f)) + (plan ? '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : fileBtns(f)) + '</div>';
+  const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span>' + (plan && !f.purged ? '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span>' : fileName(f)) + (f.purged ? '' : plan ? '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : fileBtns(f)) + '</div>';
   const keep = d.open ? d.querySelector('.sheetbody').scrollTop : 0;
   d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + (l.sub || l.status === 'verlegt' ? '' : ' <button type="button" class="pen" id="lsClsSubj" aria-label="Klasse/Fach ändern" title="Klasse/Fach ändern">✎</button>') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
     '<div class="sheetbody"><div class="sheetcol">' +
@@ -976,7 +1021,7 @@ function holidayBanner(td) {
   let n = 0; for (const d of schoolDaysFrom(td)) { if (d >= next.from) break; if (++n > 5) return ''; }
   return card(next, ['Bald frei', n <= 1 ? 'Heute ist der letzte Schultag davor.' : 'Noch ' + n + ' Schultage, ab ' + fmtDay(next.from)]);
 }
-function dayHasStuff(d) { return all('todo').some(t => !t.done && t.due === d) || all('file').some(f => !f.distributed && !isMedia(f) && ((lessonFromId(f.lessonId) || {}).date === d)); }
+function dayHasStuff(d) { return all('todo').some(t => !t.done && t.due === d) || all('file').some(f => !f.distributed && !isMedia(f) && !f.purged && ((lessonFromId(f.lessonId) || {}).date === d)); }
 function renderToday() {
   const el = $('#v-heute'); const td = todayIso();
   // Standard: heute, sonst der nächste Schultag. Mit ‹ › oder den Tagesknöpfen lässt sich jeder Schultag ansehen.
@@ -986,7 +1031,7 @@ function renderToday() {
   const hol = holidayOn(td); const dd = parse(day);
   const dueTodos = all('todo').filter(t => !t.done && (isToday || day === first ? (t.star || (t.due && t.due <= day)) : t.due === day)).sort((a, b) => (a.due || '9').localeCompare(b.due || '9')).slice(0, 12);
   const nextDays = isToday || day === first ? [...function* () { let i = 0; for (const d of schoolDaysFrom(td)) { if (i++ >= 2) return; yield d; } }()] : [day];
-  const files = all('file').filter(f => { if (f.distributed || isMedia(f)) return false; const ld = (lessonFromId(f.lessonId) || R.get(f.lessonId) || {}).date || ''; return (isToday || day === first) ? (!f.lessonId || nextDays.includes(ld) || ld < td) : ld === day; });
+  const files = all('file').filter(f => { if (f.distributed || isMedia(f) || f.purged) return false; const ld = (lessonFromId(f.lessonId) || R.get(f.lessonId) || {}).date || ''; return (isToday || day === first) ? (!f.lessonId || nextDays.includes(ld) || ld < td) : ld === day; });
   const exams = []; let n = 0; for (const d of schoolDaysFrom(day)) { if (n++ > 15) break; for (const l of lessonsOfDay(d)) if (l.exam) exams.push(l); }
   const prevD = (() => { const it = schoolDaysFrom(iso(addDays(dd, -1)), -1); const v = it.next().value; return v && v >= td ? v : (day > td ? td : null); })();
   const nextD = schoolDaysFrom(iso(addDays(dd, 1))).next().value;
@@ -1074,7 +1119,7 @@ function openBlob(blob, name) { const u = URL.createObjectURL(blob); const w = w
 function renderFiles() {
   const el = $('#v-dateien');
   let list = all('file').sort((a, b) => { const la = R.get(a.lessonId), lb = R.get(b.lessonId); return ((la && la.date) || '9').localeCompare((lb && lb.date) || '9') || b.addedAt - a.addedAt; });
-  list = list.filter(f => ui.fileFilter === 'alle' || isMedia(f) || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
+  list = list.filter(f => !f.purged).filter(f => ui.fileFilter === 'alle' || isMedia(f) || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
   if (ui.fileCls) list = list.filter(f => f.cls === ui.fileCls);
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + '<div class="row">' + pickLabel('btn ghost', '⇣ Einheit einlesen (ZIP)', 'unit') + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div></div>' +
     pickLabel('drop', 'PDF, Bild, Audio oder Video hierher ziehen oder tippen, um Dateien auszuwählen', 'files', ' id="fDrop" style="display:block"') +
@@ -1087,7 +1132,9 @@ function renderFiles() {
         '<td>' + (isMedia(f) ? '' : '<input type="checkbox" data-distcb' + (f.distributed ? ' checked' : '') + ' style="width:21px;height:21px;accent-color:var(--bus)" aria-label="verteilt">') + '</td>' +
         '<td class="row" style="flex-wrap:nowrap">' + (isMedia(f) ? '<button class="btn ghost small" data-play="' + esc(f.id) + '">▶ Abspielen</button>' : '<button class="btn ghost small" data-open>Ansehen</button>') + '<button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
     }).join('') + '</table>' : emptyStamp(ui.fileFilter === 'offen' ? 'Alles verteilt ✓' : 'Keine Dateien')) +
-    '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>';
+    '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>' +
+    '<div class="card cleanup" id="fClean"><span class="step">Aufräumen</span><h2>Speicherplatz</h2><p class="note">wird berechnet …</p></div>';
+  fillCleanup();
   bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }), unit: fs => importUnit(fs[0]) });
   el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; render(); });
   el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
@@ -1214,7 +1261,7 @@ const blobTime = r => r.blobAt || r.addedAt || r.updatedAt || 0;
 async function syncBlobKeys(mode) {
   const since = mode === 'alles' ? 0 : (+localStorage.getItem('tl-lastexport') || 0) - 2000;
   const keys = await idbKeys('blobs');
-  return keys.filter(k => { const r = R.get(k); return r && !r.deleted && !(r.type === 'tool' && !S.syncWithTools) && blobTime(r) > since; });
+  return keys.filter(k => { const r = R.get(k); return r && !r.deleted && !r.purged && !(r.type === 'tool' && !S.syncWithTools) && blobTime(r) > since; });
 }
 async function buildSyncFile(forceMode) {
   const mode = forceMode || (document.querySelector('[name=sMode]:checked') || {}).value || 'neu';
@@ -1290,16 +1337,16 @@ async function mergeSync(data) {
     const mine = R.get(r.id);
     if (!mine) { neu++; } else if ((r.updatedAt || 0) > (mine.updatedAt || 0)) { upd++; } else { kept++; continue; }
     R.set(r.id, r); if (r.type === 'settings') S = r; await tx('records', 'readwrite', s => s.put(r));
-    if (r.deleted) await delBlob(r.id);
+    if (r.deleted || r.purged) await delBlob(r.id);
   }
-  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, typeof u === 'string' ? await dataURLToBlob(u) : new Blob([u], { type: r.mime || (r.type === 'tool' ? 'text/html' : mimeOf(r.name || '')) })); }
+  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted || r.purged) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, typeof u === 'string' ? await dataURLToBlob(u) : new Blob([u], { type: r.mime || (r.type === 'tool' ? 'text/html' : mimeOf(r.name || '')) })); }
   // doppelte Tools (gleicher Name, auf zwei Geräten getrennt hinzugefügt) zusammenfassen: neueste Version bleibt
   const byName = {}; for (const t of all('tool')) (byName[t.name] = byName[t.name] || []).push(t);
   for (const list of Object.values(byName)) if (list.length > 1) { list.sort((a, b) => (b.blobAt || 0) - (a.blobAt || 0)); for (const t of list.slice(1)) { await del(t); await delBlob(t.id); } }
   localStorage.setItem('tl-lastsync', Date.now()); localStorage.setItem('tl-lastsync-from', data.device || '');
   await loadHolImgs();
   const keys = new Set(await idbKeys('blobs'));
-  const missing = [...R.values()].filter(r => !r.deleted && (r.type === 'file' || r.type === 'planfile' || r.type === 'holimg' || (r.type === 'tool' && S.syncWithTools)) && !keys.has(r.id)).length;
+  const missing = [...R.values()].filter(r => !r.deleted && !r.purged && (r.type === 'file' || r.type === 'planfile' || r.type === 'holimg' || (r.type === 'tool' && S.syncWithTools)) && !keys.has(r.id)).length;
   render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert' + (missing ? '. ' + missing + ' Datei(en) fehlen noch: auf dem anderen Gerät bitte „Alles“ senden.' : ''));
 }
 function renderSync() {
