@@ -1,7 +1,17 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.21.0';
+const APP_VERSION = '1.22.0'
+/* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
+const HOL_2627 = [
+  { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
+  { name: 'Faschingsferien', from: '2027-02-05', to: '2027-02-12' },
+  { name: 'Kommunikationsprüfung (Unterricht entfällt)', from: '2027-02-22', to: '2027-02-24' },
+  { name: 'Osterferien', from: '2027-03-25', to: '2027-04-02' },
+  { name: 'Christi Himmelfahrt & beweglicher Ferientag', from: '2027-05-06', to: '2027-05-07' },
+  { name: 'Pfingstferien', from: '2027-05-17', to: '2027-05-28' },
+  { name: 'Sommerferien', from: '2027-07-29', to: '2027-09-11' }
+];;
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -31,12 +41,7 @@ function defaultSettings() {
     },
     holidays: [
       { name: 'Herbstferien', from: '2026-10-26', to: '2026-10-31' },
-      { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
-      { name: 'Osterferien', from: '2027-03-25', to: '2027-04-03' },
-      { name: 'Christi Himmelfahrt', from: '2027-05-06', to: '2027-05-06' },
-      { name: 'Pfingstmontag', from: '2027-05-17', to: '2027-05-17' },
-      { name: 'Pfingstferien', from: '2027-05-18', to: '2027-05-29' },
-      { name: 'Sommerferien', from: '2027-07-29', to: '2027-09-11' }
+      ...HOL_2627.map(h => ({ ...h }))
     ],
     syncWithTools: true
   };
@@ -1437,6 +1442,12 @@ async function init() {
   setTimeout(() => loadHolImgs().then(() => { if (view === 'woche' || view === 'heute' || view === 'settings') render(); }), 0);
   S = R.get('settings');
   // Korrektur 1.13.1: 7. Stunde endet um 13:45 (einmalig, nur wenn noch der alte Standardwert drinsteht)
+  if (S && S.holidays && !localStorage.getItem('tl-hol-2627') && !S.hol2627) { // Ferien 2026/27 einmalig übernehmen, eigene Bilder bleiben
+    const inYear = h => h.from >= '2026-12-01' && h.from <= '2027-09-30';
+    const imgOf = n => { const o = S.holidays.find(h => inYear(h) && h.img && (h.name === n || HOL_BUILTIN.some(([re]) => re.test(h.name) && re.test(n)))); return o ? { img: o.img } : {}; };
+    S.holidays = [...S.holidays.filter(h => !inYear(h)), ...HOL_2627.map(h => ({ ...h, ...imgOf(h.name) }))].sort((a, b) => a.from.localeCompare(b.from));
+    S.hol2627 = true; localStorage.setItem('tl-hol-2627', '1'); await put(S);
+  }
   if (S && S.periods && S.periods[6] && S.periods[6][0] === '13:00' && S.periods[6][1] === '13:35' && !localStorage.getItem('tl-fix-p7')) { S.periods[6][1] = '13:45'; localStorage.setItem('tl-fix-p7', '1'); await put(S); }
   if (!S) { S = defaultSettings(); await tx('records', 'readwrite', s => s.put(S)); R.set('settings', S); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
