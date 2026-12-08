@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.18.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -222,7 +222,10 @@ function renderSyncInfo() {
   const days = last ? Math.floor((Date.now() - last) / 864e5) : null;
   const el = $('#syncInfo');
   el.classList.toggle('warn', days === null || days >= 3);
-  el.innerHTML = 'Letzter Abgleich:<br><b>' + (days === null ? 'noch nie' : days === 0 ? 'heute' : days === 1 ? 'gestern' : 'vor ' + days + ' Tagen') + '</b>' + (localStorage.getItem('tl-lastsync-from') ? ' · ' + esc(localStorage.getItem('tl-lastsync-from')) : '');
+  const bk = +localStorage.getItem('tl-lastbackup') || 0, bd = bk ? Math.floor((Date.now() - bk) / 864e5) : null;
+  const ago = d => d === null ? 'noch nie' : d === 0 ? 'heute' : d === 1 ? 'gestern' : 'vor ' + d + ' Tagen';
+  el.innerHTML = 'Letzter Abgleich:<br><b>' + ago(days) + '</b>' + (localStorage.getItem('tl-lastsync-from') ? ' · ' + esc(localStorage.getItem('tl-lastsync-from')) : '') +
+    '<br><span class="' + (bd === null || bd >= 7 ? 'bkwarn' : '') + '">Sicherung: <b>' + ago(bd) + '</b></span>';
 }
 function toast(msg, undo) {
   const t = $('#toast'); t.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button>Rückgängig</button>' : ''); t.hidden = false;
@@ -357,7 +360,7 @@ function renderWeek() {
       h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (l.len > 1 ? ' dbl' : '') + (selected === l.id ? ' sel' : '') + (d === td && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]) ? ' now' : '') + '" data-l="' + esc(l.id) + '" style="' + col + 'grid-row:' + rowOf[r] + '/' + (rowOf[r + l.len - 1] + 1) + ';--c:' + esc(color(l.cls)) + '">' +
         '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '') +
-        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.plan || l.notes ? '<span title="Ablauf/Bemerkungen">▤</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
+        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.plan || l.notes ? '<span title="Ablauf/Bemerkungen">▤</span>' : '') + ((l.links || []).length ? '<span title="Links">🔗</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
     });
   });
   $('#grid').innerHTML = h;
@@ -416,6 +419,7 @@ function renderDetail(l) {
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
     '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button></div>').join('') +
     pickLabel('btn ghost small', '+ Datei', 'lfile', ' style="margin-top:6px"') +
+    '<label class="f">Links</label>' + linksHTML(l) + '<button class="btn ghost small" id="dLinkAdd" style="margin-top:6px">+ Link</button>' +
     (tools.length ? '<label class="f">Tools</label><div class="row">' + tools.map(t => '<button class="btn ghost small" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>' : '') +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
     prevHTML(last));
@@ -431,6 +435,7 @@ function renderDetail(l) {
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
+  $('#dLinkAdd').onclick = () => addLink(l, renderWeek); bindLinks(el, l, renderWeek);
   if ($('#dUnitEdit')) $('#dUnitEdit').onclick = () => editUnit(l.unitBatch);
   if ($('#dUnitDel')) $('#dUnitDel').onclick = () => { if (confirmText('Einheit „' + (l.unitTitle || '') + '“ aus allen Stunden entfernen? Themen, Stundenverlauf, To-dos und Dateien der Einheit werden gelöscht.')) removeUnit(l.unitBatch); };
   el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => {
@@ -526,11 +531,24 @@ function editSub(dIso, p, rec, len = 1) {
     }, isNew ? 'Eintragen' : 'Speichern');
 }
 function renderWeekGridOnly() { const keep = document.activeElement && document.activeElement.id; renderWeek(); if (keep && $('#' + keep)) $('#' + keep).focus(); }
+/* Links zu Stunden: rec.links = [{ t: Titel, u: Adresse }] */
+const normUrl = u => { u = String(u || '').trim(); return !u ? '' : /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : 'https://' + u; };
+const linkLabel = k => k.t || (() => { try { return new URL(k.u).hostname.replace(/^www\./, ''); } catch (e) { return k.u; } })();
+const linksHTML = l => (l.links || []).map((k, i) => '<div class="linkline"><a href="' + esc(k.u) + '" target="_blank" rel="noopener">🔗 ' + esc(linkLabel(k)) + '</a><button type="button" class="btn ghost small danger" data-ldel="' + i + '" aria-label="Link entfernen">✕</button></div>').join('');
+function addLink(l, after) {
+  dialog('<h2>Link hinzufügen</h2><label class="f">Adresse</label><input class="t" name="u" type="text" inputmode="url" autocorrect="off" spellcheck="false" autocapitalize="off" placeholder="https://…" required>' +
+    '<label class="f">Titel (optional)</label><input class="t" name="t" placeholder="z. B. YouTube: Simple past song">',
+    f => { const u = normUrl(f.u.value); if (!u) return false; const rec = ensureLesson(l); rec.links = [...(rec.links || []), { t: f.t.value.trim(), u }]; put(rec).then(() => { l.links = rec.links; after(); }); });
+}
+function bindLinks(root, l, after) {
+  root.querySelectorAll('[data-ldel]').forEach(b => b.onclick = async () => { const rec = ensureLesson(l), i = +b.dataset.ldel, gone = (rec.links || [])[i]; rec.links = (rec.links || []).filter((_, j) => j !== i); await put(rec); l.links = rec.links; after(); toast('Link entfernt', async () => { rec.links = [...rec.links.slice(0, i), gone, ...rec.links.slice(i)]; await put(rec); l.links = rec.links; after(); }); });
+}
 async function moveToNext(l, nxt) {
   const src = ensureLesson(l), dst = ensureLesson(nxt);
   const before = { src: { ...src }, dst: { ...dst } };
   const movedTodos = todosOfLesson(l.id).filter(t => !t.done), movedFiles = filesOfLesson(l.id);
   dst.topic = [src.topic, dst.topic].filter(Boolean).join(' · ');
+  if ((src.links || []).length) { dst.links = [...(dst.links || []), ...src.links]; src.links = []; }
   src.topic = ''; await put(src); await put(dst);
   for (const t of movedTodos) { t.lessonId = dst.id; t.due = dst.date; await put(t); }
   for (const f of movedFiles) { f.lessonId = dst.id; await put(f); }
@@ -632,7 +650,7 @@ async function applyUnit(m, targets, getFile) {
   const batch = uid(), title = m.titel || 'Einheit'; let nf = 0;
   for (let i = 0; i < targets.length; i++) {
     const l = targets[i], st = m.stunden[i];
-    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = planToText(st.ablauf); if (st.test) rec.exam = String(st.test); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = planToText(st.ablauf); if (st.test) rec.exam = String(st.test); if (Array.isArray(st.links)) rec.links = st.links.map(k => typeof k === 'string' ? { t: '', u: normUrl(k) } : { t: String(k.titel || k.title || ''), u: normUrl(k.url) }).filter(k => k.u); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
     for (const t of st.todos || []) { const tp = typeof t === 'object' && t ? { title: String(t.aufgabe || t.text || ''), info: String(t.info || '') } : splitTodo(t); await put({ id: uid(), type: 'todo', title: tp.title, info: tp.info, done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch }); }
     for (const df of st.dateien || []) {
       const data = getFile(df.pfad); if (!data) continue;
@@ -648,7 +666,7 @@ async function applyUnit(m, targets, getFile) {
 /* Einheit nachträglich ändern: Inhalte (Thema, Ablauf, Test, To-dos, Dateien) neu auf die Stunden der Klasse verteilen */
 const lessonItems = id => [...R.values()].filter(r => !r.deleted && (r.type === 'todo' || r.type === 'file' || r.type === 'planfile') && r.lessonId === id);
 function unitLessons(batch) { return [...R.values()].filter(r => r.type === 'lesson' && !r.deleted && r.unitBatch === batch).sort((a, b) => a.date.localeCompare(b.date) || a.p - b.p); }
-function unitContents(batch) { return unitLessons(batch).map(r => ({ topic: r.topic || '', plan: r.plan || '', exam: r.exam || '', items: lessonItems(r.id).map(x => x.id) })); }
+function unitContents(batch) { return unitLessons(batch).map(r => ({ topic: r.topic || '', plan: r.plan || '', exam: r.exam || '', links: r.links || [], items: lessonItems(r.id).map(x => x.id) })); }
 function unitSlots(batch, n) {
   const ls = unitLessons(batch); if (!ls.length) return [];
   const first = lessonFromId(ls[0].id) || ls[0], out = [];
@@ -666,11 +684,11 @@ async function relayoutUnit(batch, contents, title) {
   const old = unitLessons(batch); if (!old.length) return [];
   title = title || old[0].unitTitle || 'Einheit';
   const targets = unitSlots(batch, contents.length);
-  for (const r of old) { r.topic = ''; r.plan = ''; r.exam = ''; delete r.unitBatch; delete r.unitTitle; await put(r); }
+  for (const r of old) { r.topic = ''; r.plan = ''; r.exam = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
   for (let i = 0; i < contents.length; i++) {
     const c = contents[i], t = targets[i];
     if (!t) { for (const id of c.items) { const x = R.get(id); if (x && x.type === 'todo') { x.lessonId = ''; await put(x); } } continue; } // kein Termin mehr: To-dos bleiben ohne Stunde erhalten
-    const rec = ensureLesson(t); rec.topic = c.topic; rec.plan = c.plan; rec.exam = c.exam; rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    const rec = ensureLesson(t); rec.topic = c.topic; rec.plan = c.plan; rec.exam = c.exam; rec.links = c.links || []; rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
     for (const id of c.items) { const x = R.get(id); if (!x || x.deleted) continue; x.lessonId = t.id; if (x.type === 'todo') x.due = t.date; await put(x); }
   }
   return targets;
@@ -715,8 +733,8 @@ function editUnit(batch) {
     const on = (a, fn) => $('#ueList').querySelectorAll('[data-' + a + ']').forEach(b => b.onclick = () => { fn(+b.dataset[a]); draw(); });
     on('up', i => { [st[i - 1], st[i]] = [st[i], st[i - 1]]; });
     on('down', i => { [st[i + 1], st[i]] = [st[i], st[i + 1]]; });
-    on('ins', i => { st.splice(i + 1, 0, { topic: 'Übung', plan: '', exam: '', items: [], removed: false }); });
-    on('rm', i => { if (!st[i].items.length && !st[i].plan && !st[i].topic) st.splice(i, 1); else st[i].removed = true; });
+    on('ins', i => { st.splice(i + 1, 0, { topic: 'Übung', plan: '', exam: '', links: [], items: [], removed: false }); });
+    on('rm', i => { if (!st[i].items.length && !st[i].plan && !st[i].topic && !(st[i].links || []).length) st.splice(i, 1); else st[i].removed = true; });
     on('undo', i => { st[i].removed = false; });
   };
   $('#ueAdd').onclick = () => { st.push({ topic: '', plan: '', exam: '', items: [], removed: false }); draw(); const ins = $('#ueList').querySelectorAll('input'); ins[ins.length - 1].focus(); };
@@ -725,7 +743,7 @@ function editUnit(batch) {
 async function removeUnit(batch, quiet) {
   for (const r of [...R.values()]) {
     if (r.deleted || r.unitBatch !== batch) continue;
-    if (r.type === 'lesson') { r.topic = ''; r.plan = ''; r.exam = ''; delete r.unitBatch; delete r.unitTitle; await put(r); }
+    if (r.type === 'lesson') { r.topic = ''; r.plan = ''; r.exam = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
     else { await del(r); await delBlob(r.id); }
   }
   render(); toast(quiet ? 'Einlesen rückgängig gemacht' : 'Einheit entfernt');
@@ -835,7 +853,7 @@ function timelineHTML(day, lessons, isToday) {
     if (!l) { if (!lessons.some(x => r > x.p && r < x.p + x.len)) h += '<div class="trow free"><div class="tm"><b>' + (r + 1) + '.</b>' + esc(S.periods[r][0]) + '</div><div>frei</div><div></div></div>'; continue; }
     const nt = todosOfLesson(l.id).filter(t => !t.done).length;
     const isNow = isToday && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]);
-    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
+    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + ((l.links || []).length ? '🔗 ' : '') + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
   }
   return h + '</div>';
 }
@@ -853,6 +871,7 @@ function openLesson(id) {
     (l.plan ? '<div id="lsPlanView">' + planHTML(l.plan, l) + '</div>' : '') +
     '<textarea class="t" id="lsPlan" rows="11"' + (l.plan ? ' hidden' : '') + ' placeholder="5\' **Einstieg** Bildimpuls&#10;&#10;15\' **Erarbeitung** Text S. 42&#10;Material: Buch&#10;&#10;Mit Minuten am Zeilenanfang rechnet die App die Uhrzeiten aus.">' + esc(l.plan || '') + '</textarea>' +
     plans.map(f => fl(f, true)).join('') + pickLabel('btn ghost small', '+ Datei zum Ablauf', 'lsplan', ' style="margin-top:6px"') +
+    '<label class="f">Links</label><div id="lsLinks">' + linksHTML(l) + '</div><button type="button" class="btn ghost small" id="lsLinkAdd" style="margin-top:6px">+ Link</button>' +
     '</div><div class="sheetcol">' +
     '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
     '<label class="f">Wichtige To-dos</label><div>' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
@@ -875,6 +894,7 @@ function openLesson(id) {
   const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
   $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(d); bindToolWin(d);
+  $('#lsLinkAdd').onclick = () => flush().then(() => addLink(l, () => openLesson(id))); bindLinks(d, l, () => flush().then(() => openLesson(id)));
   d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   d.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.pdel); await del(f); reopen(); toast('Datei entfernt', async () => { f.deleted = false; await put(f); openLesson(id); }); });
   bindPickers(d, {
@@ -891,6 +911,14 @@ function openLesson(id) {
   d.querySelector('.sheetbody').scrollTop = keep;
 }
 /* Ferienkarte in „Heute“: während der Ferien mit Restdauer, kurz davor mit Countdown in Schultagen */
+/* Wöchentliche Erinnerung an eine vollständige Sicherung */
+function backupBanner() {
+  const bk = +localStorage.getItem('tl-lastbackup') || 0, sn = +localStorage.getItem('tl-bksnooze') || 0;
+  if (Date.now() - bk < 7 * 864e5 || Date.now() < sn) return '';
+  if (![...R.values()].some(r => r.type !== 'settings' && !r.deleted) && !bk) return '';
+  const d = bk ? Math.floor((Date.now() - bk) / 864e5) : null;
+  return '<div class="bkcard"><div><span class="step">Datensicherung</span><h2>Zeit für eine Sicherung</h2><p>' + (d === null ? 'Du hast noch keine vollständige Sicherung gespeichert.' : 'Letzte vollständige Sicherung vor ' + d + ' Tagen.') + ' Die Datei landet auf dem iPad in „Dateien → Downloads“, am Mac im Download-Ordner.</p></div><div class="row"><button class="btn" id="bkNow">Jetzt sichern</button><button class="btn ghost" id="bkLater">Morgen erinnern</button></div></div>';
+}
 function holidayBanner(td) {
   const card = (h, line) => { const im = holImgOf(h); return '<div class="holcard' + (im ? '' : ' noimg') + '">' + (im ? '<div class="holpic" style="background-image:url(' + im + ')"></div>' : '') + '<div class="holtx"><span class="step">' + line[0] + '</span><h2>' + esc(h.name) + '</h2><p>' + line[1] + '</p></div></div>'; };
   const now = holidayOn(td);
@@ -917,7 +945,7 @@ function renderToday() {
   el.innerHTML = '<div class="head"><div><span class="eyebrow">Check-in · ' + label + (hol && isToday ? ' · heute: ' + esc(hol.name) : '') + '</span><h1>' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + '</h1></div>' +
     '<div class="row"><button class="btn ghost" id="dPrev"' + (prevD ? '' : ' disabled') + ' aria-label="Vorheriger Schultag">‹</button><button class="btn ghost" id="dToday"' + (day === first ? ' disabled' : '') + '>Heute</button><button class="btn ghost" id="dNext"' + (nextD ? '' : ' disabled') + ' aria-label="Nächster Schultag">›</button><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div></div>' +
     '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + (dayHasStuff(d) ? '<i class="dot" aria-label="To-dos oder Kopien"></i>' : '') + '</button>'; }).join('') + '</div>' +
-    holidayBanner(td) +
+    backupBanner() + holidayBanner(td) +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
     timelineHTML(day, lessons, isToday) + '</div>' +
     (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(c => toolsOfClass(c).length); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + toolBtns(toolsOfClass(c)) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
@@ -927,6 +955,8 @@ function renderToday() {
     '<div class="card"><span class="step">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '" aria-label="Öffnen" title="Öffnen">↗</button><button class="btn ghost small" data-share="' + esc(f.id) + '" aria-label="Teilen" title="Teilen">⇪</button></div>').join('') || emptyStamp('Alles verteilt ✓')) + '</div></div></div>';
   el.querySelectorAll('[data-goto]').forEach(r => r.onclick = () => openLesson(r.dataset.goto));
   bindToolWin(el);
+  if ($('#bkNow')) $('#bkNow').onclick = () => exportSaveAs('alles');
+  if ($('#bkLater')) $('#bkLater').onclick = () => { localStorage.setItem('tl-bksnooze', Date.now() + 864e5); render(); };
   el.querySelectorAll('.tpause[data-duty]').forEach(r => r.onclick = () => { const [d, p] = r.dataset.duty.split(':'); editDuty(d, +p); });
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
@@ -1120,8 +1150,8 @@ async function syncBlobKeys(mode) {
   const keys = await idbKeys('blobs');
   return keys.filter(k => { const r = R.get(k); return r && !r.deleted && !(r.type === 'tool' && !S.syncWithTools) && blobTime(r) > since; });
 }
-async function buildSyncFile() {
-  const mode = (document.querySelector('[name=sMode]:checked') || {}).value || 'neu';
+async function buildSyncFile(forceMode) {
+  const mode = forceMode || (document.querySelector('[name=sMode]:checked') || {}).value || 'neu';
   const pw = await askPassword('export'); if (!pw) return null;
   toast('Sync-Datei wird erstellt …');
   const ff = await loadFflate();
@@ -1134,23 +1164,26 @@ async function buildSyncFile() {
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deriveKey(pw, salt, KDF_ITER), zip);
   const d = new Date(); const name = 'Unterricht-Sync_' + iso(d) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + '_' + deviceName().normalize('NFD').replace(/[^\w-]/g, '') + (mode === 'alles' ? '_komplett' : '') + '.tlsync';
-  return new File([new TextEncoder().encode(SYNC_MAGIC), salt, iv, ct], name, { type: 'application/octet-stream' });
+  const f = new File([new TextEncoder().encode(SYNC_MAGIC), salt, iv, ct], name, { type: 'application/octet-stream' }); f.syncMode = mode; return f;
 }
 async function exportShare() {
   const file = await buildSyncFile(); if (!file) return;
+  const markExported = () => markExportedF(file);
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Unterricht-Sync' }); markExported(); } catch (e) { if (e.name === 'NotAllowedError') shareReady(file); else if (e.name !== 'AbortError') downloadFile(file); } }
   else { downloadFile(file); markExported(); }
 }
 // Dauert das Verschlüsseln zu lange, verweigert Safari das Teilen ohne neuen Tipp: dann einen Knopf anbieten
-function shareReady(file) { dialog('<h2>Sync-Datei ist bereit</h2><p style="margin-top:0">' + esc(file.name) + '</p>', () => { navigator.share({ files: [file], title: 'Unterricht-Sync' }).then(markExported).catch(() => { }); }, 'Teilen / AirDrop ⇪'); }
-async function exportSaveAs() {
-  const file = await buildSyncFile(); if (!file) return;
+function shareReady(file) { dialog('<h2>Sync-Datei ist bereit</h2><p style="margin-top:0">' + esc(file.name) + '</p>', () => { navigator.share({ files: [file], title: 'Unterricht-Sync' }).then(() => markExportedF(file)).catch(() => { }); }, 'Teilen / AirDrop ⇪'); }
+async function exportSaveAs(forceMode) {
+  const file = await buildSyncFile(typeof forceMode === 'string' ? forceMode : undefined); if (!file) return;
+  const markExported = () => markExportedF(file);
   if (window.showSaveFilePicker) {
     try { const h = await showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Sync-Datei', accept: { 'application/octet-stream': ['.tlsync'] } }] }); const w = await h.createWritable(); await w.write(file); await w.close(); markExported(); toast('Gespeichert'); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); }
   } else { downloadFile(file); markExported(); toast(navigator.maxTouchPoints > 1 ? 'Gespeichert in „Dateien“ → Downloads' : 'Gespeichert im Download-Ordner'); } // Safari kennt kein „Speichern unter“-Fenster: Download
 }
 function downloadFile(file) { const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 30000); }
 function markExported() { localStorage.setItem('tl-lastexport', Date.now()); renderSyncInfo(); }
+function markExportedF(file) { markExported(); if (file && file.syncMode === 'alles') { localStorage.setItem('tl-lastbackup', Date.now()); localStorage.removeItem('tl-bksnooze'); } if (view === 'sync' || view === 'heute') render(); }
 async function importSync(file) {
   const head = new TextDecoder().decode(new Uint8Array(await file.slice(0, 8).arrayBuffer()));
   if (head === SYNC_MAGIC) return importSyncV2(file);
@@ -1213,7 +1246,7 @@ function renderSync() {
     '<div class="row"><button class="btn" id="sShare">Teilen / AirDrop ⇪</button><button class="btn ghost" id="sSave">Speichern unter …</button></div>' +
     (savedPw() ? '<p class="note" style="margin:8px 0 0">🔒 Passwort ist auf diesem Gerät gemerkt. <button class="linkbtn" id="sForget">Vergessen</button></p>' : '<p class="note" style="margin:8px 0 0">🔒 Du wirst beim Senden nach dem Passwort gefragt.</p>') +
     '<label class="chk" style="border:0;margin-top:10px"><input type="checkbox" id="sTools"' + (S.syncWithTools ? ' checked' : '') + '><span class="tx">Tools mitschicken (macht die Datei größer, ca. 3 MB)</span></label>' +
-    '<p class="note">Zuletzt gesendet: ' + f(le) + '</p></div>' +
+    '<p class="note">Zuletzt gesendet: ' + f(le) + ' · Letzte vollständige Sicherung: <b>' + f(+localStorage.getItem('tl-lastbackup') || 0) + '</b></p></div>' +
     '<div class="card"><span class="step">Stop 2 · Auf dem anderen Gerät</span><h2>Sync-Datei laden</h2>' +
     '<p style="margin-top:0">Die per AirDrop empfangene Datei liegt in „Dateien“ (iPad/iPhone) oder im Download-Ordner (Mac). Hier auswählen oder einfach ins Fenster ziehen:</p>' + pickLabel('drop', 'Sync-Datei hierher ziehen oder hier tippen', 'sync', ' style="display:block"') + '' +
     pickLabel('btn', 'Sync-Datei laden …', 'sync', ' style="display:inline-block"') +
@@ -1252,7 +1285,10 @@ function renderSettings() {
     '<div class="card"><span class="step">Zeiten</span><h2>Stundenzeiten</h2><table class="stbl"><tr><th>Std</th><th>Beginn</th><th>Ende</th></tr>' +
     S.periods.map((p, i) => '<tr data-pi="' + i + '"><td>' + (i + 1) + '.</td><td><input data-k="0" value="' + esc(p[0]) + '"></td><td><input data-k="1" value="' + esc(p[1]) + '"></td></tr>').join('') + '</table>' +
     '<label class="f">Schuljahr (Bezeichnung)</label><input class="t" id="stYear" value="' + esc(S.yearLabel) + '"></div>' +
-    '<div class="card"><span class="step">Datensicherung</span><h2>Daten</h2><p style="margin-top:0;font-size:14px">Alle Daten liegen nur auf diesem Gerät. Speicher: <span id="stQuota">…</span></p><button class="btn danger small" id="stReset">Alle Daten auf diesem Gerät löschen</button></div>' +
+    '<div class="card"><span class="step">Datensicherung</span><h2>Daten</h2><p style="margin-top:0;font-size:14px">Alle Daten liegen nur auf diesem Gerät. Speicher: <span id="stQuota">…</span></p>' +
+    '<div class="persist"><div id="stPersist">Speicherschutz wird geprüft …</div><div id="stStandalone"></div></div>' +
+    '<p style="font-size:14px">Letzte vollständige Sicherung: <b>' + (localStorage.getItem('tl-lastbackup') ? new Date(+localStorage.getItem('tl-lastbackup')).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie') + '</b></p><div class="row" style="margin-bottom:12px"><button class="btn small" id="stBackup">Vollständige Sicherung speichern</button></div>' +
+    '<button class="btn danger small" id="stReset">Alle Daten auf diesem Gerät löschen</button></div>' +
     '<p class="note">Travel Log · Unterricht ' + APP_VERSION + '</p></div></div>';
   $('#stDev').onchange = e => { localStorage.setItem('tl-device', e.target.value.trim()); renderSyncInfo(); };
   el.querySelectorAll('[data-th]').forEach(b => b.onclick = () => setTheme(b.dataset.th));
@@ -1272,6 +1308,11 @@ function renderSettings() {
   $('#stYear').onchange = e => { S.yearLabel = e.target.value.trim(); saveS().then(render); };
   $('#stReset').onclick = async () => { if (!confirmText('Wirklich ALLE Daten auf diesem Gerät löschen? Vorher eine Sync-Datei speichern!')) return; db.close(); indexedDB.deleteDatabase(DB_NAME); localStorage.clear(); location.reload(); };
   if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { $('#stQuota').textContent = (e.usage / 1048576).toFixed(1) + ' MB belegt'; });
+  $('#stBackup').onclick = () => exportSaveAs('alles');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  $('#stStandalone').innerHTML = standalone ? '<span class="ok">✓</span> Vom Home-Bildschirm geöffnet: Safari löscht die Daten nicht nach 7 Tagen.' : '<span class="no">!</span> Im Browser-Tab geöffnet: Safari kann die Daten nach 7 Tagen ohne Nutzung löschen. Bitte die App über das Symbol auf dem Home-Bildschirm öffnen.';
+  const showP = p => { if ($('#stPersist')) $('#stPersist').innerHTML = p ? '<span class="ok">✓</span> Dauerhafter Speicher ist aktiv: Der Browser räumt die Daten nicht automatisch auf.' : '<span class="no">!</span> Dauerhafter Speicher ist nicht bestätigt. <button class="linkbtn" id="stPersistAsk">Erneut anfordern</button>'; if ($('#stPersistAsk')) $('#stPersistAsk').onclick = () => navigator.storage.persist().then(showP); };
+  if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(showP); else showP(false);
 }
 const confirmText = t => window.confirm(t);
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('tl-theme', t); if (view === 'settings') render(); }
