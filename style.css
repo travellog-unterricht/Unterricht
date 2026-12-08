@@ -430,3 +430,11 @@ dialog.wide{width:min(640px,94vw)}
 /* 1.19 Klasse/Fach ändern */
 .pen{all:unset;cursor:pointer;font-size:16px;line-height:1;padding:6px 8px;margin-left:2px;border:1px solid var(--line);border-radius:var(--r);color:var(--muted);vertical-align:middle;font-family:var(--f-body)}
 .pen:hover{color:var(--bus);border-color:var(--bus)}
+/* 1.20 Audio & Video */
+dialog.media{width:min(520px,94vw);padding:14px 16px 16px;border:1px solid var(--line);border-top:3px solid var(--bus);border-radius:var(--r);background:var(--surface);color:var(--ink);box-shadow:0 12px 40px rgba(0,0,0,.25)}
+dialog.media.video{width:min(900px,96vw)}
+dialog.media::backdrop{background:rgba(20,26,34,.35)}
+dialog.media .mhead{display:flex;align-items:center;gap:10px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--shield)}
+dialog.media .mhead b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--f-mono)}
+dialog.media audio{width:100%}
+dialog.media video{width:100%;max-height:70vh;background:#000;border-radius:4px}
