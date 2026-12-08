@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.18.0';
+const APP_VERSION = '1.18.1';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -1096,6 +1096,19 @@ async function openTool(t) {
   $('#tfTitle').textContent = t.name; $('#tfFrame').src = toolUrl; $('#toolframe').hidden = false;
 }
 /* Tool in einem zweiten Browserfenster öffnen (Fenster sofort beim Tippen öffnen, sonst blockt der Browser) */
+/* Leiste „← Zurück zur Übersicht“ oben im Tool-Fenster (1.18.1) */
+function addBackBar(w) {
+  const doc = w.document; if (!doc.body || doc.getElementById('tlBackBar')) return;
+  const bar = doc.createElement('div'); bar.id = 'tlBackBar';
+  bar.setAttribute('style', 'position:fixed;top:0;left:0;right:0;z-index:2147483647;height:calc(40px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 10px 0;display:flex;align-items:center;gap:10px;background:#2f6b88;border-bottom:2px solid #a8322d;font:600 15px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#fff;box-sizing:border-box;-webkit-print-color-adjust:exact');
+  const btn = doc.createElement('button'); btn.type = 'button'; btn.textContent = '← Zurück zur Übersicht';
+  btn.setAttribute('style', 'all:unset;cursor:pointer;padding:8px 12px;margin-left:-4px;border-radius:6px;font:inherit;color:#fff');
+  const nm = doc.createElement('span'); nm.textContent = doc.title || ''; nm.setAttribute('style', 'margin-left:auto;font:400 13px "Courier New",Courier,monospace;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50%');
+  btn.onclick = () => { try { if (w.opener && !w.opener.closed) w.opener.focus(); } catch (e) { } w.close(); setTimeout(() => { if (!w.closed) nm.textContent = 'Bitte oben links „Fertig“ tippen oder den Tab schließen'; }, 400); };
+  bar.append(btn, nm); doc.body.prepend(bar);
+  const st = doc.createElement('style'); st.textContent = 'html{scroll-padding-top:48px}body{margin-top:calc(40px + env(safe-area-inset-top))!important}@media print{#tlBackBar{display:none!important}body{margin-top:0!important}}';
+  (doc.head || doc.documentElement).appendChild(st);
+}
 function openToolWindow(t) {
   if (!t) return; const w = window.open('', '_blank');
   if (!w) { openTool(t); return; }
@@ -1104,6 +1117,7 @@ function openToolWindow(t) {
     if (!blob) { w.close(); toast('Tool fehlt auf diesem Gerät – bitte abgleichen'); return; }
     const html = await blob.text(); w.document.open(); w.document.write(html); w.document.close();
     if (!w.document.title) w.document.title = t.name;
+    addBackBar(w);
   }).catch(() => { w.close(); openTool(t); });
 }
 const toolsOfClass = c => all('tool').filter(t => (t.classes || []).includes(c)).sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
