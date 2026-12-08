@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.18.1';
+const APP_VERSION = '1.19.0';
 const DB_NAME = 'tl-unterricht';
 const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr'];
 const DAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -191,6 +191,7 @@ function lessonStamp(l) {
   if (l.status === 'verlegt') { const m = /^L:(\d{4}-\d\d-\d\d):(\d+)$/.exec(l.movedTo || ''); return m ? '→ ' + DAYS[(parse(m[1]).getDay() + 6) % 7] + ' ' + (+m[2] + 1) + '.' : 'verlegt'; }
   if (l.movedFrom) return 'verlegt';
   if (l.sub) return 'Vertr.';
+  if (l.changed) return 'geändert';
   return '';
 }
 const lessonLabel = l => fmtDay(l.date) + ', ' + perLabel(l) + ' Std · ' + cls(l.cls).name + ' ' + l.subj;
@@ -360,7 +361,7 @@ function renderWeek() {
       h += '<button class="les st-' + esc(l.status || 'geplant') + (l.sub ? ' sub' : '') + (l.len > 1 ? ' dbl' : '') + (selected === l.id ? ' sel' : '') + (d === td && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]) ? ' now' : '') + '" data-l="' + esc(l.id) + '" style="' + col + 'grid-row:' + rowOf[r] + '/' + (rowOf[r + l.len - 1] + 1) + ';--c:' + esc(color(l.cls)) + '">' +
         '<span class="cls">' + esc(cls(l.cls).name) + ' <span>' + esc(l.subj) + '</span>' + (l.sub ? '<span class="stamp">Vertr.</span>' : '') + '</span>' +
         (l.topic ? '<span class="topic">' + esc(l.topic) + '</span>' : '') +
-        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.plan || l.notes ? '<span title="Ablauf/Bemerkungen">▤</span>' : '') + ((l.links || []).length ? '<span title="Links">🔗</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
+        '<span class="meta">' + (l.exam ? '<span class="stamp">' + esc(l.exam) + '</span>' : '') + (l.status === 'ausgefallen' || l.status === 'verlegt' || l.movedFrom || (l.changed && !l.sub) ? '<span class="stamp">' + esc(lessonStamp({ ...l, exam: '' })) + '</span>' : '') + (nt ? '<span class="todo">✓ ' + nt + ' To-do</span>' : '') + (nf ? '<span>⎘ ' + nf + '</span>' : '') + (l.plan || l.notes ? '<span title="Ablauf/Bemerkungen">▤</span>' : '') + ((l.links || []).length ? '<span title="Links">🔗</span>' : '') + (l.len > 1 ? '<span class="dbllbl">Doppelstunde</span>' : '') + '</span></button>';
     });
   });
   $('#grid').innerHTML = h;
@@ -400,6 +401,7 @@ function renderDetail(l) {
   const menu = [
     l.sub ? '<button id="dSubEdit">Vertretung bearbeiten</button><button id="dSubDel" class="danger">Vertretung entfernen</button>' : '',
     l.status === 'verlegt' ? '<button id="dGoMoved">Zur neuen Stunde</button><button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : l.movedFrom ? '<button id="dUnmove" class="danger">Verlegung zurücknehmen</button>' : '<button id="dRelocate">⇄ ' + (l.len > 1 ? 'Doppelstunde' : 'Stunde') + ' verlegen …</button>',
+    l.sub || l.status === 'verlegt' ? '' : '<button id="dClsSubj">✎ Klasse/Fach ändern …</button>',
     nxt && !l.sub && l.status !== 'verlegt' ? '<button id="dMove">→ Inhalt in nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '',
     l.sub || l.status === 'verlegt' ? '' : pickLabel('menuitem', '⇣ Einheit ab hier einlesen …', 'unit'),
     l.unitBatch ? '<button id="dUnitEdit">✎ Einheit „' + esc(l.unitTitle || '') + '“ bearbeiten …</button>' : '',
@@ -454,6 +456,7 @@ function renderDetail(l) {
   };
   el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => openToolWindow(R.get(b.dataset.tool)));
   if ($('#dRelocate')) $('#dRelocate').onclick = () => relocate(l);
+  if ($('#dClsSubj')) $('#dClsSubj').onclick = () => editClsSubj(l, () => { renderWeek(); renderBadges(); });
   if ($('#dUnmove')) $('#dUnmove').onclick = () => unmove(l.movedFrom ? R.get(l.id) : R.get(l.movedTo));
   if ($('#dGoMoved')) $('#dGoMoved').onclick = () => { selected = l.movedTo; weekStart = monday(parse(l.movedTo.slice(2, 12))); renderWeek(); };
   if (l.sub) {
@@ -542,6 +545,30 @@ function addLink(l, after) {
 }
 function bindLinks(root, l, after) {
   root.querySelectorAll('[data-ldel]').forEach(b => b.onclick = async () => { const rec = ensureLesson(l), i = +b.dataset.ldel, gone = (rec.links || [])[i]; rec.links = (rec.links || []).filter((_, j) => j !== i); await put(rec); l.links = rec.links; after(); toast('Link entfernt', async () => { rec.links = [...rec.links.slice(0, i), gone, ...rec.links.slice(i)]; await put(rec); l.links = rec.links; after(); }); });
+}
+/* Klasse/Fach einer einzelnen Stunde ändern (1.19) */
+function editClsSubj(l, after) {
+  const subs = [...new Set([...Object.keys(SUBJECTS), ...Object.values(S.slots || {}).map(x => x && x[1]).filter(Boolean)])];
+  const slot = slotFor(l.date, l.p);
+  dialog('<h2>Klasse und Fach ändern</h2><p style="margin-top:0">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std' + (l.len > 1 ? ' (Doppelstunde, gilt für beide Stunden)' : '') + '</p>' +
+    '<label class="f">Klasse</label><select class="t" name="cls">' + S.classes.map(c => '<option value="' + esc(c.id) + '"' + (c.id === l.cls ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('') + '</select>' +
+    '<label class="f">Fach</label><select class="t" name="subj">' + subs.map(k => '<option value="' + esc(k) + '"' + (k === l.subj ? ' selected' : '') + '>' + esc(subjName(k)) + '</option>').join('') + '</select>' +
+    '<p class="note">Gilt nur für diese Stunde. Den Stundenplan änderst du unter Klassen. Thema, Ablauf, Links, To-dos und Dateien bleiben bei der Stunde.' + (l.unitBatch ? ' Die Stunde wird aus der Einheit „' + esc(l.unitTitle || '') + '“ herausgenommen.' : '') + '</p>' +
+    (l.changed && slot ? '<button type="button" class="btn ghost small" id="ccReset">Wie im Stundenplan (' + esc(cls(slot[0]).name + ' ' + subjName(slot[1])) + ')</button>' : ''),
+    f => { applyClsSubj(l, f.cls.value, f.subj.value, true).then(after); });
+  const rb = $('#ccReset'); if (rb) rb.onclick = () => { $('#dlg').close(); applyClsSubj(l, slot[0], slot[1], false).then(after); };
+}
+async function applyClsSubj(l, c, subj, changed) {
+  const ids = unitIds(l);
+  if (!changed) { const s0 = slotFor(l.date, l.p); if (!s0) return; }
+  for (let i = 0; i < ids.length; i++) {
+    const h = lessonAt(l.date, l.p + i) || l, rec = ensureLesson({ ...h, id: ids[i], date: l.date, p: l.p + i });
+    rec.cls = c; rec.subj = subj; if (changed) rec.changed = true; else delete rec.changed;
+    if (rec.unitBatch && changed) { delete rec.unitBatch; delete rec.unitTitle; }
+    await put(rec);
+  }
+  for (const x of [...all('todo'), ...all('file'), ...all('planfile')]) if (ids.includes(x.lessonId) && x.cls !== c && 'cls' in x) { x.cls = c; await put(x); }
+  toast(changed ? 'Stunde geändert: ' + cls(c).name + ' ' + subjName(subj) : 'Wie im Stundenplan');
 }
 async function moveToNext(l, nxt) {
   const src = ensureLesson(l), dst = ensureLesson(nxt);
@@ -864,7 +891,7 @@ function openLesson(id) {
   const todos = todosOfLesson(l.id), files = filesOfLesson(l.id), plans = planFilesOf(l.id), last = l.sub ? null : lastWithTopic(l);
   const fl = (f, plan) => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + '</span>' + (plan ? '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small danger" data-pdel="' + esc(f.id) + '" aria-label="Datei entfernen">✕</button>' : '<button class="btn ghost small" data-fopen="' + esc(f.id) + '">Öffnen</button><button class="btn ghost small" data-share="' + esc(f.id) + '">Teilen ⇪</button>') + '</div>';
   const keep = d.open ? d.querySelector('.sheetbody').scrollTop : 0;
-  d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
+  d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + (l.sub || l.status === 'verlegt' ? '' : ' <button type="button" class="pen" id="lsClsSubj" aria-label="Klasse/Fach ändern" title="Klasse/Fach ändern">✎</button>') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
     '<div class="sheetbody"><div class="sheetcol">' +
     '<label class="f" for="lsTopic">Grobthema</label><input class="t" id="lsTopic" value="' + esc(l.topic || '') + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
     '<div class="lhead"><label class="f" for="lsPlan">Stundenablauf</label>' + (l.plan ? '<button type="button" class="btn ghost small" id="lsPlanEdit">✎ Bearbeiten</button>' : '') + '</div>' +
@@ -894,6 +921,7 @@ function openLesson(id) {
   const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
   $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(d); bindToolWin(d);
+  if ($('#lsClsSubj')) $('#lsClsSubj').onclick = () => flush().then(() => editClsSubj(l, () => { openLesson(id); render(); }));
   $('#lsLinkAdd').onclick = () => flush().then(() => addLink(l, () => openLesson(id))); bindLinks(d, l, () => flush().then(() => openLesson(id)));
   d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
   d.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => { const f = R.get(b.dataset.pdel); await del(f); reopen(); toast('Datei entfernt', async () => { f.deleted = false; await put(f); openLesson(id); }); });
