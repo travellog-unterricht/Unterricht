@@ -454,3 +454,8 @@ dialog.media video{width:100%;max-height:70vh;background:#000;border-radius:4px}
 .bkhint span{flex:1;min-width:200px}
 .nm.gone{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
 .nm.gone small{text-decoration:none;display:inline-block}
+/* 1.23 Einheit in mehreren Klassen */
+.uplan{border:1px solid var(--line);border-left:3px solid var(--bus);border-radius:var(--r);padding:8px 12px 12px;margin-top:10px}
+.uplan:first-child{margin-top:4px}
+.uphead{display:flex;align-items:center;justify-content:space-between}
+.uphead .step{margin:0}

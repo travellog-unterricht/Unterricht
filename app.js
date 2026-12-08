@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.22.0'
+const APP_VERSION = '1.23.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -90,8 +90,10 @@ let S; // Einstellungen
 function put(rec) { rec.updatedAt = Date.now(); R.set(rec.id, rec); if (rec.type === 'settings') S = rec; return tx('records', 'readwrite', s => s.put(rec)); }
 function del(rec) { rec.deleted = true; return put(rec); } // Grabstein, damit Löschen auch beim Abgleich ankommt
 const putBlob = (id, blob) => tx('blobs', 'readwrite', s => s.put(blob, id));
-const getBlob = id => idbGet('blobs', id);
-const delBlob = id => tx('blobs', 'readwrite', s => s.delete(id));
+const blobKey = id => { const r = R.get(id); return (r && r.blobRef) || id; };
+const liveBlobUsers = key => [...R.values()].filter(x => !x.deleted && !x.purged && (x.blobRef || x.id) === key);
+const getBlob = id => idbGet('blobs', blobKey(id));
+const delBlob = id => { const key = blobKey(id); if (liveBlobUsers(key).some(x => x.id !== id)) return Promise.resolve(); return tx('blobs', 'readwrite', s => s.delete(key)); }; // gemeinsam genutzte Dateien erst löschen, wenn keiner sie mehr braucht
 const all = type => [...R.values()].filter(r => r.type === type && !r.deleted);
 
 /* ---------- Stundenplan-Logik ---------- */
@@ -431,6 +433,7 @@ function renderDetail(l) {
     nxt && !l.sub && l.status !== 'verlegt' ? '<button id="dMove">→ Inhalt in nächste Stunde (' + fmtDay(nxt.date) + ')</button>' : '',
     l.sub || l.status === 'verlegt' ? '' : pickLabel('menuitem', '⇣ Einheit ab hier einlesen …', 'unit'),
     l.unitBatch ? '<button id="dUnitEdit">✎ Einheit „' + esc(l.unitTitle || '') + '“ bearbeiten …</button>' : '',
+    l.unitBatch ? '<button id="dUnitCopy">⧉ Einheit auch in anderer Klasse einplanen …</button>' : '',
     l.unitBatch ? '<button id="dUnitDel" class="danger">Einheit „' + esc(l.unitTitle || '') + '“ entfernen …</button>' : '',
     l.status === 'verlegt' ? '' : '<button id="dExam">' + (l.exam ? '✕ ' + esc(l.exam) + ' entfernen' : '✎ Test / Klassenarbeit markieren') + '</button>'
   ].join('');
@@ -465,6 +468,7 @@ function renderDetail(l) {
   bindPickers(el, { lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
   $('#dLinkAdd').onclick = () => addLink(l, renderWeek); bindLinks(el, l, renderWeek);
   if ($('#dUnitEdit')) $('#dUnitEdit').onclick = () => editUnit(l.unitBatch);
+  if ($('#dUnitCopy')) $('#dUnitCopy').onclick = () => copyUnit(l.unitBatch, l.unitTitle || 'Einheit');
   if ($('#dUnitDel')) $('#dUnitDel').onclick = () => { if (confirmText('Einheit „' + (l.unitTitle || '') + '“ aus allen Stunden entfernen? Themen, Stundenverlauf, To-dos und Dateien der Einheit werden gelöscht.')) removeUnit(l.unitBatch); };
   el.querySelectorAll('#dStatus [data-s]').forEach(b => b.onclick = () => {
     if (b.dataset.s === 'ausgefallen' && l.unitBatch && l.status !== 'ausgefallen') {
@@ -610,7 +614,7 @@ async function fillCleanup() {
   const el = $('#fClean'); if (!el) return;
   const recs = [...R.values()].filter(r => !r.deleted && !r.purged && ['file', 'planfile', 'tool', 'holimg'].includes(r.type));
   const cats = [['Kopieren & AirDrop', r => r.type === 'file' && !isMedia(r)], ['Audio & Video', r => r.type === 'file' && isMedia(r)], ['Ablauf-Dateien', r => r.type === 'planfile'], ['Tools', r => r.type === 'tool'], ['Ferienbilder', r => r.type === 'holimg']];
-  const sz = {}; for (const r of recs) sz[r.id] = await sizeOf(r);
+  const sz = {}, seen = new Set(); for (const r of recs) { const k = r.blobRef || r.id; sz[r.id] = seen.has(k) ? 0 : await sizeOf(r); seen.add(k); }
   if (!$('#fClean')) return;
   const total = Object.values(sz).reduce((a, b) => a + b, 0);
   const big = recs.filter(r => r.type === 'file' || r.type === 'planfile').sort((a, b) => sz[b.id] - sz[a.id]).slice(0, 5);
@@ -730,21 +734,16 @@ async function importUnit(file, startLesson) {
   const cls0 = startLesson ? startLesson.cls : ((S.classes.find(c => c.name.toLowerCase() === String(m.klasse || '').toLowerCase()) || {}).id || '');
   const d = dialog('<h2>Einheit einlesen</h2><p style="margin-top:0"><b>' + esc(m.titel || file.name) + '</b><br><span style="color:var(--muted);font-size:14px">' + m.stunden.length + ' Stunden · ' + allFiles.length + ' Dateien</span></p>' +
     (missing.length ? '<p class="err" style="color:var(--shield);font-size:13px">Fehlt in der ZIP und wird übersprungen: ' + missing.map(esc).join(', ') + '</p>' : '') +
-    '<div class="row" style="gap:10px;align-items:flex-end"><div style="flex:1"><label class="f">Klasse</label><select class="t" name="cls" id="uCls">' + clsOptions(cls0, 'bitte wählen') + '</select></div><div style="flex:1"><label class="f">Fach</label><select class="t" name="subj" id="uSubj"></select></div></div>' +
-    '<label class="f">Beginnen ab</label><input class="t" type="date" name="from" id="uFrom" value="' + (startLesson ? startLesson.date : todayIso()) + '">' +
-    '<label class="chk" style="border:0;margin-top:6px"><input type="checkbox" name="skip" id="uSkip" checked><span class="tx">Stunden mit Thema überspringen</span></label>' +
-    '<label class="f">So wird verteilt</label><div id="uPrev" class="uprev"></div>', f => {
-      const t = calc(); if (!t.length) { toast('Keine passenden Stunden gefunden'); return false; }
-      applyUnit(m, t, getFile); return true;
+    '<div id="uHost"></div>', f => {
+      const plans = get().filter(x => x.r.cls); if (!plans.length) { toast('Bitte Klasse wählen'); return false; }
+      if (plans.some(x => !x.t.length)) { toast('Keine passenden Stunden gefunden' + (plans.length > 1 ? ' (' + plans.filter(x => !x.t.length).map(x => cls(x.r.cls).name).join(', ') + ')' : '')); return false; }
+      (async () => { const shared = {}, batches = []; for (const x of plans) batches.push(await applyUnit(m, x.t, getFile, shared)); unitDone(m.titel || 'Einheit', plans, batches); })();
+      return true;
     }, 'Einlesen');
   d.classList.add('wide');
-  const fillSubj = () => { const c = $('#uCls').value; const subs = subjectsOf(c); if (startLesson && startLesson.cls === c && !subs.includes(startLesson.subj)) subs.unshift(startLesson.subj); const want = startLesson && startLesson.cls === c ? startLesson.subj : (subs.includes(m.fach) ? m.fach : subs[0]); $('#uSubj').innerHTML = subs.map(x => '<option value="' + esc(x) + '"' + (x === want ? ' selected' : '') + '>' + esc(subjName(x)) + '</option>').join(''); };
-  const calc = () => { const c = $('#uCls').value, sb = $('#uSubj').value, fr = $('#uFrom').value; if (!c || !sb || !fr) return []; const sl = startLesson && startLesson.cls === c && fr === startLesson.date ? startLesson : null; return unitTargets(c, sb, fr, m.stunden.length, $('#uSkip').checked, sl); };
-  const prev = () => { const t = calc(); $('#uPrev').innerHTML = !$('#uCls').value ? '<p class="note">Bitte Klasse wählen.</p>' : m.stunden.map((st, i) => '<div class="urow"><span class="un">' + (i + 1) + '.</span><span class="ud">' + (t[i] ? esc(fmtDay(t[i].date) + ', ' + perLabel(t[i]) + (t[i].len > 1 ? ' (Doppel)' : '')) : '<i style="color:var(--shield)">kein Termin</i>') + '</span><span class="ut">' + esc(st.thema || '') + '</span><span class="uf">' + ((st.dateien || []).length ? '⎘ ' + st.dateien.length : '') + '</span></div>').join(''); };
-  $('#uCls').onchange = () => { fillSubj(); prev(); }; ['#uSubj', '#uFrom', '#uSkip'].forEach(x => $(x).onchange = prev);
-  fillSubj(); prev();
+  const get = unitPlanner($('#uHost'), m.stunden.map(st => ({ thema: st.thema, nf: (st.dateien || []).length })), [{ cls: cls0, subj: startLesson && startLesson.cls === cls0 ? startLesson.subj : '', from: startLesson ? startLesson.date : todayIso() }], true, startLesson, m.fach);
 }
-async function applyUnit(m, targets, getFile) {
+async function applyUnit(m, targets, getFile, shared = {}) {
   const batch = uid(), title = m.titel || 'Einheit'; let nf = 0;
   for (let i = 0; i < targets.length; i++) {
     const l = targets[i], st = m.stunden[i];
@@ -752,15 +751,62 @@ async function applyUnit(m, targets, getFile) {
     for (const t of st.todos || []) { const tp = typeof t === 'object' && t ? { title: String(t.aufgabe || t.text || ''), info: String(t.info || '') } : splitTodo(t); await put({ id: uid(), type: 'todo', title: tp.title, info: tp.info, done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch }); }
     for (const df of st.dateien || []) {
       const data = getFile(df.pfad); if (!data) continue;
-      const name = String(df.pfad).split('/').pop(), mime = mimeOf(name), id = uid();
-      await putBlob(id, new Blob([data], { type: mime })); nf++;
-      if (df.art === 'ablauf') await put({ id, type: 'planfile', name, mime, size: data.length, lessonId: l.id, addedAt: Date.now(), unitBatch: batch });
-      else await put({ id, type: 'file', name, mime, size: data.length, cls: l.cls, lessonId: l.id, mode: df.art === 'medien' || MEDIA_RE.test(name) ? 'media' : df.art === 'airdrop' ? 'airdrop' : 'copy', copies: df.art === 'airdrop' || df.art === 'medien' || MEDIA_RE.test(name) ? 0 : (+df.anzahl || cls(l.cls).size), distributed: false, addedAt: Date.now(), unitBatch: batch });
+      const name = String(df.pfad).split('/').pop(), mime = mimeOf(name), id = uid(), own = shared[df.pfad], ref = own ? { blobRef: own } : {};
+      if (!own) { await putBlob(id, new Blob([data], { type: mime })); shared[df.pfad] = id; } nf++;
+      if (df.art === 'ablauf') await put({ id, type: 'planfile', name, mime, size: data.length, lessonId: l.id, addedAt: Date.now(), unitBatch: batch, ...ref });
+      else await put({ ...ref, id, type: 'file', name, mime, size: data.length, cls: l.cls, lessonId: l.id, mode: df.art === 'medien' || MEDIA_RE.test(name) ? 'media' : df.art === 'airdrop' ? 'airdrop' : 'copy', copies: df.art === 'airdrop' || df.art === 'medien' || MEDIA_RE.test(name) ? 0 : (+df.anzahl || cls(l.cls).size), distributed: false, addedAt: Date.now(), unitBatch: batch });
     }
   }
-  selected = targets[0].id; weekStart = monday(parse(targets[0].date)); go('woche'); renderBadges();
-  toast('„' + title + '“ auf ' + targets.length + ' Stunden verteilt' + (nf ? ', ' + nf + ' Dateien' : ''), () => removeUnit(batch, true));
+  return batch;
 }
+function unitDone(title, plans, batches) {
+  const t0 = plans[0].t[0]; selected = t0.id; weekStart = monday(parse(t0.date)); go('woche'); renderBadges();
+  toast('„' + title + '“ eingeplant: ' + plans.map(x => cls(x.r.cls).name + ' (' + x.t.length + ' Std.)').join(', '), async () => { for (const b of batches) await removeUnit(b, true); });
+}
+/* Planungs-Zeilen: Klasse, Fach, Beginn und Vorschau – eine oder mehrere Klassen */
+function unitPlanner(host, info, init, multi, startLesson, fach) {
+  const rows = init.map(r => ({ ...r }));
+  host.innerHTML = '<div id="upRows"></div>' + (multi ? '<button type="button" class="btn ghost small" id="upAdd" style="margin-top:8px">+ Weitere Klasse</button>' : '') +
+    '<label class="chk" style="border:0;margin-top:6px"><input type="checkbox" id="uSkip" checked><span class="tx">Stunden mit Thema überspringen</span></label>';
+  const subsOf = r => { const subs = subjectsOf(r.cls); if (startLesson && startLesson.cls === r.cls && !subs.includes(startLesson.subj)) subs.unshift(startLesson.subj); return subs; };
+  const calc = r => { if (!r.cls || !r.subj || !r.from) return []; const sl = startLesson && startLesson.cls === r.cls && r.from === startLesson.date ? startLesson : null; return unitTargets(r.cls, r.subj, r.from, info.length, $('#uSkip').checked, sl); };
+  const prevHTMLu = r => { if (!r.cls) return '<p class="note">Bitte Klasse wählen.</p>'; const t = calc(r); return info.map((st, i) => '<div class="urow"><span class="un">' + (i + 1) + '.</span><span class="ud">' + (t[i] ? esc(fmtDay(t[i].date) + ', ' + perLabel(t[i]) + (t[i].len > 1 ? ' (Doppel)' : '')) : '<i style="color:var(--shield)">kein Termin</i>') + '</span><span class="ut">' + esc(st.thema || '') + '</span><span class="uf">' + (st.nf ? '⎘ ' + st.nf : '') + '</span></div>').join(''); };
+  const draw = () => {
+    rows.forEach(r => { const subs = subsOf(r); if (!subs.includes(r.subj)) r.subj = (startLesson && startLesson.cls === r.cls) ? startLesson.subj : subs.includes(fach) ? fach : subs[0] || ''; });
+    $('#upRows').innerHTML = rows.map((r, i) => '<div class="uplan" data-r="' + i + '">' + (rows.length > 1 ? '<div class="uphead"><span class="step">Klasse ' + (i + 1) + '</span>' + (i ? '<button type="button" class="btn ghost small danger" data-rdel="' + i + '" aria-label="Klasse entfernen">✕</button>' : '') + '</div>' : '') +
+      '<div class="row" style="gap:10px;align-items:flex-end"><div style="flex:1;min-width:120px"><label class="f">Klasse</label><select class="t" data-k="cls">' + clsOptions(r.cls, 'bitte wählen') + '</select></div><div style="flex:1;min-width:120px"><label class="f">Fach</label><select class="t" data-k="subj">' + subsOf(r).map(x => '<option value="' + esc(x) + '"' + (x === r.subj ? ' selected' : '') + '>' + esc(subjName(x)) + '</option>').join('') + '</select></div><div style="flex:1;min-width:140px"><label class="f">Beginnen ab</label><input class="t" type="date" data-k="from" value="' + esc(r.from) + '"></div></div>' +
+      '<label class="f">So wird verteilt</label><div class="uprev">' + prevHTMLu(r) + '</div></div>').join('');
+    host.querySelectorAll('.uplan').forEach(div => { const r = rows[+div.dataset.r]; div.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => { r[inp.dataset.k] = inp.value; draw(); }); });
+    host.querySelectorAll('[data-rdel]').forEach(b => b.onclick = () => { rows.splice(+b.dataset.rdel, 1); draw(); });
+  };
+  if ($('#upAdd')) $('#upAdd').onclick = () => { rows.push({ cls: '', subj: '', from: rows[0] ? rows[0].from : todayIso() }); draw(); setTimeout(() => { const l = host.querySelector('.uplan:last-child select'); if (l) l.focus(); }, 30); };
+  $('#uSkip').onchange = draw; draw();
+  return () => rows.map(r => ({ r, t: calc(r) }));
+}
+/* Bereits eingeplante Einheit zusätzlich in einer anderen Klasse einplanen (aktueller Stand) */
+function copyUnit(batch, title) {
+  const cont = unitContents(batch); if (!cont.length) return;
+  const info = cont.map(c => ({ thema: c.topic, nf: c.items.filter(id => { const x = R.get(id); return x && x.type !== 'todo' && !x.purged; }).length }));
+  const src = unitLessons(batch)[0];
+  const d = dialog('<h2>Einheit auch in anderer Klasse einplanen</h2><p style="margin-top:0"><b>' + esc(title) + '</b><br><span style="color:var(--muted);font-size:14px">' + cont.length + ' Stunden · bisher ' + esc(cls(src.cls).name) + '</span></p><div id="cpHost"></div><p class="note">Übernommen wird der aktuelle Stand mit deinen Änderungen. Dateien werden nicht doppelt gespeichert.</p>', f => {
+    const plans = get().filter(x => x.r.cls); if (!plans.length || plans.some(x => !x.t.length)) { toast('Keine passenden Stunden gefunden'); return false; }
+    (async () => { const batches = [];
+      for (const { r, t } of plans) { const nb = uid(); batches.push(nb);
+        for (let i = 0; i < t.length && i < cont.length; i++) { const c = cont[i], l = t[i], rec = ensureLesson(l);
+          Object.assign(rec, { topic: c.topic, plan: c.plan, exam: c.exam, links: (c.links || []).map(k => ({ ...k })), unitBatch: nb, unitTitle: title }); await put(rec);
+          for (const id of c.items) { const x = R.get(id); if (!x || x.deleted || x.purged) continue;
+            const n = { ...x, id: uid(), lessonId: l.id, unitBatch: nb, addedAt: Date.now() }; delete n.updatedAt;
+            if (x.type === 'todo') Object.assign(n, { cls: l.cls, due: l.date, done: false });
+            else { n.blobRef = x.blobRef || x.id; if (x.type === 'file') Object.assign(n, { cls: l.cls, distributed: false, copies: x.mode === 'copy' ? cls(l.cls).size : 0 }); delete n.keep; }
+            await put(n); } } }
+      unitDone(title, plans, batches); })();
+    return true;
+  }, 'Einplanen');
+  d.classList.add('wide');
+  const other = S.classes.find(c => c.id !== src.cls);
+  const get = unitPlanner($('#cpHost'), info, [{ cls: other ? other.id : '', subj: '', from: todayIso() }], true, null, src.subj);
+}
+
 /* Einheit nachträglich ändern: Inhalte (Thema, Ablauf, Test, To-dos, Dateien) neu auf die Stunden der Klasse verteilen */
 const lessonItems = id => [...R.values()].filter(r => !r.deleted && (r.type === 'todo' || r.type === 'file' || r.type === 'planfile') && r.lessonId === id);
 function unitLessons(batch) { return [...R.values()].filter(r => r.type === 'lesson' && !r.deleted && r.unitBatch === batch).sort((a, b) => a.date.localeCompare(b.date) || a.p - b.p); }
@@ -1266,7 +1312,7 @@ const blobTime = r => r.blobAt || r.addedAt || r.updatedAt || 0;
 async function syncBlobKeys(mode) {
   const since = mode === 'alles' ? 0 : (+localStorage.getItem('tl-lastexport') || 0) - 2000;
   const keys = await idbKeys('blobs');
-  return keys.filter(k => { const r = R.get(k); return r && !r.deleted && !r.purged && !(r.type === 'tool' && !S.syncWithTools) && blobTime(r) > since; });
+  return keys.filter(k => { const us = liveBlobUsers(k).filter(r => !(r.type === 'tool' && !S.syncWithTools)); return us.length && Math.max(...us.map(blobTime)) > since; });
 }
 async function buildSyncFile(forceMode) {
   const mode = forceMode || (document.querySelector('[name=sMode]:checked') || {}).value || 'neu';
@@ -1337,21 +1383,22 @@ async function importSyncV2(file) {
   } catch (e) { toast('Abgleich fehlgeschlagen: ' + (e.message || e)); }
 }
 async function mergeSync(data) {
-  let neu = 0, upd = 0, kept = 0;
+  let neu = 0, upd = 0, kept = 0; const gone = [];
   for (const r of data.records) {
     const mine = R.get(r.id);
     if (!mine) { neu++; } else if ((r.updatedAt || 0) > (mine.updatedAt || 0)) { upd++; } else { kept++; continue; }
     R.set(r.id, r); if (r.type === 'settings') S = r; await tx('records', 'readwrite', s => s.put(r));
-    if (r.deleted || r.purged) await delBlob(r.id);
+    if (r.deleted || r.purged) gone.push(r.id);
   }
-  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k); if (!r || r.deleted || r.purged) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, typeof u === 'string' ? await dataURLToBlob(u) : new Blob([u], { type: r.mime || (r.type === 'tool' ? 'text/html' : mimeOf(r.name || '')) })); }
+  for (const id of gone) await delBlob(id); // erst nach allen Datensätzen: gemeinsam genutzte Dateien bleiben
+  for (const [k, u] of Object.entries(data.blobs || {})) { const r = R.get(k) || liveBlobUsers(k)[0]; if (!r || !liveBlobUsers(k).length) continue; const have = await getBlob(k); const theirs = data.records.find(x => x.id === k); if (!have || (theirs && theirs.blobAt && theirs.blobAt >= (r.blobAt || 0))) await putBlob(k, typeof u === 'string' ? await dataURLToBlob(u) : new Blob([u], { type: r.mime || (r.type === 'tool' ? 'text/html' : mimeOf(r.name || '')) })); }
   // doppelte Tools (gleicher Name, auf zwei Geräten getrennt hinzugefügt) zusammenfassen: neueste Version bleibt
   const byName = {}; for (const t of all('tool')) (byName[t.name] = byName[t.name] || []).push(t);
   for (const list of Object.values(byName)) if (list.length > 1) { list.sort((a, b) => (b.blobAt || 0) - (a.blobAt || 0)); for (const t of list.slice(1)) { await del(t); await delBlob(t.id); } }
   localStorage.setItem('tl-lastsync', Date.now()); localStorage.setItem('tl-lastsync-from', data.device || '');
   await loadHolImgs();
   const keys = new Set(await idbKeys('blobs'));
-  const missing = [...R.values()].filter(r => !r.deleted && !r.purged && (r.type === 'file' || r.type === 'planfile' || r.type === 'holimg' || (r.type === 'tool' && S.syncWithTools)) && !keys.has(r.id)).length;
+  const missing = [...R.values()].filter(r => !r.deleted && !r.purged && (r.type === 'file' || r.type === 'planfile' || r.type === 'holimg' || (r.type === 'tool' && S.syncWithTools)) && !keys.has(r.blobRef || r.id)).length;
   render(); toast('Abgeglichen: ' + neu + ' neu, ' + upd + ' aktualisiert' + (missing ? '. ' + missing + ' Datei(en) fehlen noch: auf dem anderen Gerät bitte „Alles“ senden.' : ''));
 }
 function renderSync() {
