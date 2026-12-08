@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.23.0'
+const APP_VERSION = '1.24.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -87,14 +87,18 @@ const idbKeys = store => new Promise((res, rej) => { const r = db.transaction(st
 
 const R = new Map(); // alle Datensätze im Speicher
 let S; // Einstellungen
-function put(rec) { rec.updatedAt = Date.now(); R.set(rec.id, rec); if (rec.type === 'settings') S = rec; return tx('records', 'readwrite', s => s.put(rec)); }
+function put(rec) { if (rec.virtual) return Promise.resolve(); rec.updatedAt = Date.now(); R.set(rec.id, rec); if (rec.type === 'settings') S = rec; return tx('records', 'readwrite', s => s.put(rec)); }
 function del(rec) { rec.deleted = true; return put(rec); } // Grabstein, damit Löschen auch beim Abgleich ankommt
 const putBlob = (id, blob) => tx('blobs', 'readwrite', s => s.put(blob, id));
 const blobKey = id => { const r = R.get(id); return (r && r.blobRef) || id; };
 const liveBlobUsers = key => [...R.values()].filter(x => !x.deleted && !x.purged && (x.blobRef || x.id) === key);
 const getBlob = id => idbGet('blobs', blobKey(id));
 const delBlob = id => { const key = blobKey(id); if (liveBlobUsers(key).some(x => x.id !== id)) return Promise.resolve(); return tx('blobs', 'readwrite', s => s.delete(key)); }; // gemeinsam genutzte Dateien erst löschen, wenn keiner sie mehr braucht
-const all = type => [...R.values()].filter(r => r.type === type && !r.deleted);
+const allRaw = type => [...R.values()].filter(r => r.type === type && !r.deleted);
+/* Druck-To-dos (1.24): jede Datei mit Kopien zu einer Stunde erscheint als To-do, fällig am Tag der Stunde. Erledigt = Datei verteilt. */
+const printTodos = () => allRaw('file').filter(f => f.mode === 'copy' && f.lessonId && !f.purged).map(f => { const l = lessonFromId(f.lessonId) || R.get(f.lessonId) || {};
+  return { id: 'pf:' + f.id, type: 'todo', virtual: true, fileId: f.id, title: f.name.replace(/\.[^.]+$/, '') + ' drucken', info: [(+f.copies || 0) + '×', f.info].filter(Boolean).join(' · '), due: l.date || '', cls: f.cls, lessonId: f.lessonId, cat: 'Kopieren', done: !!f.distributed, doneAt: f.distAt || 0 }; });
+const all = type => type === 'todo' ? [...allRaw('todo'), ...printTodos()] : allRaw(type);
 
 /* ---------- Stundenplan-Logik ---------- */
 const cls = id => S.classes.find(c => c.id === id) || { id, name: id, color: '#5f6b78', size: 28 };
@@ -298,10 +302,11 @@ const todoParts = t => t.info !== undefined ? { title: t.title, info: t.info || 
 function todoRow(t, opts = {}) {
   const tp = todoParts(t);
   return '<div class="chk' + (t.done ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><input type="checkbox"' + (t.done ? ' checked' : '') + ' aria-label="erledigt">' +
-    '<div class="tx">' + (t.star ? '<span class="star">★ </span>' : '') + '<b class="ti">' + esc(tp.title) + '</b>' + (tp.info ? '<span class="tinfo">' + esc(tp.info) + '</span>' : '') + (opts.compact ? '' : '<div class="sub">' + todoSub(t) + '</div>') + '</div>' +
-    '<button class="x" data-edit-todo="' + esc(t.id) + '" aria-label="bearbeiten">✎</button></div>';
+    '<div class="tx">' + (t.star ? '<span class="star">★ </span>' : '') + (t.virtual ? '<b class="ti fopen" role="button" tabindex="0" title="Datei öffnen" data-fopen="' + esc(t.fileId) + '">🖨 ' + esc(tp.title) + '</b>' : '<b class="ti">' + esc(tp.title) + '</b>') + (tp.info ? '<span class="tinfo">' + esc(tp.info) + '</span>' : '') + (opts.compact ? '' : '<div class="sub">' + todoSub(t) + '</div>') + '</div>' +
+    (t.virtual ? '' : '<button class="x" data-edit-todo="' + esc(t.id) + '" aria-label="bearbeiten">✎</button>') + '</div>';
 }
 async function toggleTodo(id, done) {
+  if (String(id).startsWith('pf:')) { const f = R.get(id.slice(3)); if (!f) return; f.distributed = done; f.distAt = done ? Date.now() : 0; await put(f); render(); return; }
   const t = R.get(id); if (!t) return;
   t.done = done; t.doneAt = done ? Date.now() : null; await put(t);
   if (done && t.repeat != null && t.repeat !== '' && !t.spawned) {
@@ -417,7 +422,7 @@ function renderWeekOverview(days) {
     '<span class="step" style="margin-top:16px">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => { const ld = lessonDate(f.lessonId); return '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + (ld ? ' <small style="color:var(--muted)">' + fmtDay(ld) + '</small>' : '') + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '" aria-label="Öffnen" title="Öffnen">↗</button><button class="btn ghost small" data-share="' + esc(f.id) + '" aria-label="Teilen" title="Teilen">⇪</button></div>'; }).join('') || emptyStamp('Alles verteilt ✓'));
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(renderWeek); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(renderWeek); }); });
+  el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; f.distAt = Date.now(); put(f).then(renderWeek); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(renderWeek); }); });
   const wa = () => { const v = $('#wTodo').value.trim(); if (!v) return; const due = days.includes(td) ? td : d0; put({ id: uid(), type: 'todo', title: v, done: false, due }).then(() => { renderWeek(); renderBadges(); $('#wTodo').focus(); }); };
   $('#wTodoAdd').onclick = wa; $('#wTodo').onkeydown = e => { if (e.key === 'Enter') wa(); };
 }
@@ -597,7 +602,7 @@ async function applyClsSubj(l, c, subj, changed) {
     if (rec.unitBatch && changed) { delete rec.unitBatch; delete rec.unitTitle; }
     await put(rec);
   }
-  for (const x of [...all('todo'), ...all('file'), ...all('planfile')]) if (ids.includes(x.lessonId) && x.cls !== c && 'cls' in x) { x.cls = c; await put(x); }
+  for (const x of [...allRaw('todo'), ...allRaw('file'), ...allRaw('planfile')]) if (ids.includes(x.lessonId) && x.cls !== c && 'cls' in x) { x.cls = c; await put(x); }
   toast(changed ? 'Stunde geändert: ' + cls(c).name + ' ' + subjName(subj) : 'Wie im Stundenplan');
 }
 /* Aufräumen (1.21): verbrauchte Dateien = Stunde liegt mehr als 2 Wochen zurück */
@@ -754,7 +759,7 @@ async function applyUnit(m, targets, getFile, shared = {}) {
       const name = String(df.pfad).split('/').pop(), mime = mimeOf(name), id = uid(), own = shared[df.pfad], ref = own ? { blobRef: own } : {};
       if (!own) { await putBlob(id, new Blob([data], { type: mime })); shared[df.pfad] = id; } nf++;
       if (df.art === 'ablauf') await put({ id, type: 'planfile', name, mime, size: data.length, lessonId: l.id, addedAt: Date.now(), unitBatch: batch, ...ref });
-      else await put({ ...ref, id, type: 'file', name, mime, size: data.length, cls: l.cls, lessonId: l.id, mode: df.art === 'medien' || MEDIA_RE.test(name) ? 'media' : df.art === 'airdrop' ? 'airdrop' : 'copy', copies: df.art === 'airdrop' || df.art === 'medien' || MEDIA_RE.test(name) ? 0 : (+df.anzahl || cls(l.cls).size), distributed: false, addedAt: Date.now(), unitBatch: batch });
+      else await put({ ...ref, id, type: 'file', name, mime, size: data.length, cls: l.cls, lessonId: l.id, mode: df.art === 'medien' || MEDIA_RE.test(name) ? 'media' : df.art === 'airdrop' ? 'airdrop' : 'copy', copies: df.art === 'airdrop' || df.art === 'medien' || MEDIA_RE.test(name) ? 0 : (+df.anzahl || cls(l.cls).size), info: String(df.info || ''), distributed: false, addedAt: Date.now(), unitBatch: batch });
     }
   }
   return batch;
@@ -1105,7 +1110,7 @@ function renderToday() {
   el.querySelectorAll('.tpause[data-duty]').forEach(r => r.onclick = () => { const [d, p] = r.dataset.duty.split(':'); editDuty(d, +p); });
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; put(f).then(render); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(render); }); });
+  el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; f.distAt = Date.now(); put(f).then(render); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(render); }); });
   const ha = () => { const v = $('#hTodo').value.trim(); if (!v) return; put({ id: uid(), type: 'todo', title: v, done: false, due: day }).then(render); };
   const setDay = d => { ui.day = d === first ? null : d; renderToday(); $('#main').scrollTop = 0; };
   if (prevD) $('#dPrev').onclick = () => setDay(prevD);
@@ -1192,7 +1197,7 @@ function renderFiles() {
   el.querySelectorAll('tr[data-f]').forEach(tr => {
     const f = R.get(tr.dataset.f);
     const c = tr.querySelector('[data-copies]'); if (c) c.onchange = () => { f.copies = +c.value || 0; put(f); };
-    const dcb = tr.querySelector('[data-distcb]'); if (dcb) dcb.onchange = e => { f.distributed = e.target.checked; put(f).then(render); };
+    const dcb = tr.querySelector('[data-distcb]'); if (dcb) dcb.onchange = e => { f.distributed = e.target.checked; f.distAt = e.target.checked ? Date.now() : 0; put(f).then(render); };
     tr.querySelector('[data-sh]').onclick = () => shareFile(f);
     const ob = tr.querySelector('[data-open]'); if (ob) ob.onclick = async () => { const b = await getBlob(f.id); b ? openBlob(b, f.name) : toast('Datei fehlt auf diesem Gerät'); };
     tr.querySelector('[data-del]').onclick = () => { del(f).then(render); toast('Datei gelöscht', () => { f.deleted = false; put(f).then(render); }); setTimeout(() => { if (R.get(f.id)?.deleted) delBlob(f.id); }, 7000); };
