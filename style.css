@@ -494,3 +494,29 @@ dialog.media video{width:100%;max-height:70vh;background:#000;border-radius:4px}
 .sres mark{background:rgba(168,50,45,.16);color:inherit;border-radius:2px;padding:0 1px}
 @media (max-width:820px){.kbtable th:nth-child(5),.kbtable td:nth-child(5){display:none}}
 @media (max-width:430px){#nav button{min-width:43px;padding:6px 1px;font-size:9.5px}#nav .navicons button{min-width:32px}}
+/* 1.26 Termine, Wochen-Check, Kurz-Notiz, Timer */
+.evrow{display:flex;gap:10px;align-items:baseline;padding:8px 2px;border-bottom:1px dashed var(--line);cursor:pointer}
+.evrow:hover{background:var(--sel)}
+.evrow .evd{font-family:var(--f-mono);font-size:12.5px;color:var(--shield);white-space:nowrap;min-width:72px}
+.evrow .evd b{display:block;color:var(--ink)}
+.evrow .evt{flex:1;min-width:0;font-weight:600}
+.evrow .evt small{display:block;font-weight:400;color:var(--muted);font-size:12.5px}
+.gh .ghev{display:block;font-size:10.5px;font-family:var(--f-body);font-weight:600;color:var(--shield);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;margin-top:1px}
+.wcheck{border-left:3px solid var(--shield);margin-bottom:14px}
+.wcheck .whw summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:8px}
+.notebtn{all:unset;display:block;margin-top:5px;font-size:12.5px;color:var(--shield);cursor:pointer;border-bottom:1px dashed currentColor;width:max-content;max-width:100%}
+.tmrbtn{margin-top:6px}
+dialog.timer{width:100vw;height:100vh;max-width:none;max-height:none;margin:0;border:0;padding:4vh 6vw;background:#141a22;color:#ebe8e1;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2vh;text-align:center}
+dialog.timer[open]{display:flex}
+dialog.timer::backdrop{background:#141a22}
+dialog.timer .tmclose{position:absolute;top:16px;right:16px;color:#ebe8e1;border-color:#3a4654}
+dialog.timer .tmname{font-family:var(--f-mono);font-weight:700;font-size:clamp(28px,6vw,72px);letter-spacing:.02em}
+dialog.timer .tmtime{font-family:var(--f-mono);font-weight:700;font-size:clamp(90px,24vw,320px);line-height:1;font-variant-numeric:tabular-nums;color:#7fb6d3}
+dialog.timer.soon .tmtime{color:#e2b45e}
+dialog.timer.done .tmtime{color:#e2675e}
+dialog.timer .tmbar{width:min(900px,86vw);height:14px;border-radius:7px;background:#2f3a47;overflow:hidden;border-bottom:2px solid #e2675e}
+dialog.timer .tmbar span{display:block;height:100%;background:#7fb6d3;transition:width .9s linear}
+dialog.timer .tmnext{font-size:clamp(16px,2.6vw,30px);color:#9aa3ae;min-height:1.3em}
+dialog.timer .tmctl{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:3vh;opacity:.75}
+dialog.timer .tmctl .btn{color:#ebe8e1;border-color:#3a4654;background:transparent}
+dialog.timer .tmclose{background:transparent!important;color:#ebe8e1!important;border:1.5px solid #5a6878!important;width:44px;height:44px;border-radius:50%;font-size:18px}

@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.25.0'
+const APP_VERSION = '1.26.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -98,7 +98,18 @@ const allRaw = type => [...R.values()].filter(r => r.type === type && !r.deleted
 /* Druck-To-dos (1.24): jede Datei mit Kopien zu einer Stunde erscheint als To-do, fällig am Tag der Stunde. Erledigt = Datei verteilt. */
 const printTodos = () => allRaw('file').filter(f => f.mode === 'copy' && f.lessonId && !f.purged).map(f => { const l = lessonFromId(f.lessonId) || R.get(f.lessonId) || {};
   return { id: 'pf:' + f.id, type: 'todo', virtual: true, fileId: f.id, title: f.name.replace(/\.[^.]+$/, '') + ' drucken', info: [(+f.copies || 0) + '×', f.info].filter(Boolean).join(' · '), due: l.date || '', cls: f.cls, lessonId: f.lessonId, cat: 'Kopieren', done: !!f.distributed, doneAt: f.distAt || 0 }; });
-const all = type => type === 'todo' ? [...allRaw('todo'), ...printTodos()] : allRaw(type);
+const EXAM_MAKE = /short|vokabel|klassenarbeit|test/i;
+function examTodos() {
+  const out = [], sy0 = iso(addDays(new Date(), -120));
+  for (const r of allRaw('lesson')) { if (!r.exam || r.date < sy0) continue; const l = lessonFromId(r.id) || r; if (!l.exam || l.status === 'ausgefallen' || l.status === 'verlegt') continue;
+    const bewerten = /gfs|präsentation/i.test(l.exam);
+    if (EXAM_MAKE.test(l.exam) && !bewerten) { const it = schoolDaysFrom(iso(addDays(parse(l.date), -1)), -1); let d = l.date; for (let i = 0; i < 5; i++) { const v = it.next().value; if (!v) break; d = v; }
+      out.push({ id: 'xp:' + r.id, type: 'todo', virtual: true, title: l.exam + ' erstellen', info: (l.topic ? l.topic + ' · ' : '') + 'am ' + fmtDay(l.date), due: d, cls: l.cls, lessonId: r.id, cat: 'Orga', done: !!r.examPrep, doneAt: r.examPrep || 0 }); }
+    const nd = schoolDaysFrom(iso(addDays(parse(l.date), 1))).next().value || l.date;
+    out.push({ id: 'xc:' + r.id, type: 'todo', virtual: true, title: l.exam + (bewerten ? ' bewerten' : ' korrigieren'), info: 'vom ' + fmtDay(l.date), due: nd, cls: l.cls, lessonId: r.id, cat: 'Korrektur', done: !!r.examCorr, doneAt: r.examCorr || 0 }); }
+  return out;
+}
+const all = type => type === 'todo' ? [...allRaw('todo'), ...printTodos(), ...examTodos()] : allRaw(type);
 
 /* ---------- Stundenplan-Logik ---------- */
 const cls = id => S.classes.find(c => c.id === id) || { id, name: id, color: '#5f6b78', size: 28 };
@@ -301,8 +312,10 @@ function searchResults() {
       return '<div class="sres" data-lgo="' + esc(r.id) + '" style="--c:' + esc(color(r.cls)) + '"><span class="mono">' + fmtDay(r.date) + ', ' + (r.p + 1) + '.</span><span class="pill" style="--c:' + esc(color(r.cls)) + '">' + esc(cls(r.cls).name) + '</span><span class="sx"><b>' + esc(r.topic || '–') + '</b>' + (which && which[0] !== 'Thema' ? '<small>' + which[0] + ': ' + snip(which[1], q) + '</small>' : '') + '</span></div>'; })) +
     sec('To-dos', tds.map(t => '<div class="sres" data-stodo="' + esc(t.id) + '"><span class="mono">' + (t.due ? fmtDay(t.due) : '–') + '</span>' + (t.cls ? '<span class="pill" style="--c:' + esc(color(t.cls)) + '">' + esc(cls(t.cls).name) + '</span>' : '') + '<span class="sx">' + snip(t.title + (t.info ? ' · ' + t.info : ''), q) + (t.done ? ' <small>erledigt</small>' : '') + '</span></div>')) +
     sec('Dateien', fs.map(f => '<div class="sres" ' + (f.purged ? '' : isMedia(f) ? 'data-play="' + esc(f.id) + '"' : 'data-fopen="' + esc(f.id) + '"') + '><span class="ext">' + esc(extOf(f.name)) + '</span><span class="sx">' + snip(f.name, q) + '<small>' + (f.lessonId ? shortLabel(f.lessonId) : 'ohne Stunde') + (f.purged ? ' · Datei entfernt' : '') + '</small></span></div>')) +
+    sec('Termine', allRaw('event').filter(e => hit(e.title, e.note)).sort((a, b) => b.date.localeCompare(a.date)).map(eventRow)) +
     sec('Tools', tls.map(t => '<div class="sres" data-toolwin="' + esc(t.id) + '"><span class="ext">HTML</span><span class="sx">' + snip(t.name, q) + '</span></div>'))) || emptyStamp('Nichts gefunden');
   box.querySelectorAll('[data-lgo]').forEach(b => b.onclick = () => openLesson(b.dataset.lgo));
+  bindEvents(box);
   box.querySelectorAll('[data-stodo]').forEach(b => b.onclick = () => editTodo(R.get(b.dataset.stodo)));
   bindToolWin(box);
 }
@@ -335,6 +348,112 @@ async function makeBookPDF(c, part) {
   const file = new File([blob], name, { type: 'application/pdf' });
   if (navigator.maxTouchPoints > 1 && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); } } else downloadFile(file);
   toast('PDF erstellt: ' + name);
+}
+/* ---------- Termine (1.26): type 'event' {title, date, time, note} ---------- */
+const eventsOn = d => allRaw('event').filter(e => e.date === d).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+const evLabel = e => (e.time ? e.time + ' ' : '') + e.title;
+const eventRow = e => '<div class="evrow" data-ev="' + esc(e.id) + '" role="button" tabindex="0"><span class="evd">' + fmtDay(e.date) + (e.time ? '<b>' + esc(e.time) + '</b>' : '') + '</span><span class="evt">' + esc(e.title) + (e.note ? '<small>' + esc(e.note) + '</small>' : '') + '</span></div>';
+function editEvent(e, preset = {}) {
+  const isNew = !e; e = e || { id: uid(), type: 'event', title: '', date: todayIso(), time: '', note: '', ...preset };
+  dialog('<h2>' + (isNew ? 'Neuer Termin' : 'Termin bearbeiten') + '</h2><label class="f">Was?</label><input class="t" name="title" required placeholder="z. B. GLK, Elternabend 7b" value="' + esc(e.title) + '">' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Datum</label><input class="t" type="date" name="date" required value="' + esc(e.date) + '"></div><div style="flex:1"><label class="f">Uhrzeit (optional)</label><input class="t" type="time" name="time" value="' + esc(e.time || '') + '"></div></div>' +
+    '<label class="f">Notiz (optional)</label><input class="t" name="note" placeholder="z. B. Raum 104, Unterlagen mitbringen" value="' + esc(e.note || '') + '">' +
+    (isNew ? '' : '<button type="button" class="btn danger small" id="evDel">Termin löschen</button>'),
+    f => { e.title = f.title.value.trim(); if (!e.title || !f.date.value) return false; e.date = f.date.value; e.time = f.time.value; e.note = f.note.value.trim(); put(e).then(render); });
+  const b = $('#evDel'); if (b) b.onclick = () => { del(e).then(render); $('#dlg').close(); toast('Termin gelöscht', () => { e.deleted = false; put(e).then(render); }); };
+}
+const bindEvents = root => root.querySelectorAll('[data-ev]').forEach(r => r.onclick = () => editEvent(R.get(r.dataset.ev)));
+
+/* ---------- 11/12 Kurz-Notiz und Freitags-Check ---------- */
+function weekCheckHTML() {
+  const now = new Date(), wd = now.getDay(); if (!(wd === 5 || wd === 6 || wd === 0)) return '';
+  const ws = monday(now), key = iso(ws); if (localStorage.getItem('tl-wcheck') === key) return '';
+  const ls = []; for (let i = 0; i < 5; i++) { const d = iso(addDays(ws, i)); if (d > todayIso()) break; for (const l of lessonsOfDay(d)) if (!l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt') ls.push(l); }
+  if (!ls.length) return '';
+  const noT = ls.filter(l => !l.topic), noH = ls.filter(l => l.topic && !l.hw);
+  const row = l => '<div class="trow2" data-goto="' + esc(l.id) + '"><span class="mono">' + fmtDay(l.date) + ', ' + perLabel(l) + '</span><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span><span class="tt">' + esc(l.topic || '') + '</span></div>';
+  return '<div class="card wcheck"><span class="step">Wochen-Check · KW ' + isoWeek(ws) + '</span><h2>' + (noT.length ? noT.length + ' Stunde' + (noT.length > 1 ? 'n' : '') + ' ohne Thema' : 'Alle Themen eingetragen ✓') + '</h2>' +
+    noT.slice(0, 4).map(row).join('') + (noT.length > 4 ? '<details class="whw"><summary>' + (noT.length - 4) + ' weitere ohne Thema</summary>' + noT.slice(4).map(row).join('') + '</details>' : '') + (noH.length ? '<details class="whw"><summary>' + noH.length + ' ohne Hausaufgabe (falls es eine gab)</summary>' + noH.map(row).join('') + '</details>' : '') +
+    '<div class="row" style="margin-top:10px"><button class="btn ghost small" id="wcDone">Erledigt für diese Woche</button></div></div>';
+}
+function pickPlanSource(l, after) {
+  const src = allRaw('lesson').filter(r => r.id !== l.id && (r.plan || planFilesOf(r.id).length)).sort((a, b) => ((b.subj === l.subj) - (a.subj === l.subj)) || b.date.localeCompare(a.date));
+  if (!src.length) { toast('Noch keine Stunde mit Ablauf vorhanden'); return; }
+  const rowH = r => { const ph = planPhases(r.plan, lessonFromId(r.id) || r).map(x => x.name).join(' → '); return '<label class="pline psrc" data-q="' + esc((r.topic + ' ' + cls(r.cls).name + ' ' + r.plan).toLowerCase()) + '"><input type="radio" name="src" value="' + esc(r.id) + '"><span class="nm">' + esc(r.topic || 'ohne Thema') + '<small>' + fmtDay(r.date) + ' · ' + esc(cls(r.cls).name + ' ' + r.subj) + (ph ? ' · ' + esc(ph) : '') + (planFilesOf(r.id).length ? ' · ⎘ ' + planFilesOf(r.id).length : '') + '</small></span></label>'; };
+  dialog('<h2>Ablauf aus früherer Stunde übernehmen</h2><input class="t" id="psQ" type="search" placeholder="Suchen nach Thema oder Klasse …" autocomplete="off"><div class="purgelist" style="margin-top:8px">' + src.slice(0, 150).map(rowH).join('') + '</div>' +
+    (l.plan ? '<div class="row" style="margin-top:8px"><label><input type="radio" name="how" value="replace" checked> Ablauf ersetzen</label><label><input type="radio" name="how" value="append"> anhängen</label></div>' : '') +
+    '<p class="note">Übernommen werden Stundenablauf, Ablauf-Dateien und Links. Thema und Hausaufgabe nur, wenn hier noch nichts steht. Bemerkungen nicht.</p>', async f => {
+      const sel = f.querySelector('[name=src]:checked'); if (!sel) { toast('Bitte eine Stunde wählen'); return false; }
+      const r = R.get(sel.value), rec = ensureLesson(l), how = (f.querySelector('[name=how]:checked') || {}).value || 'replace';
+      rec.plan = how === 'append' && rec.plan ? rec.plan.replace(/\s+$/, '') + '\n\n' + (r.plan || '') : (r.plan || rec.plan || '');
+      if (!rec.topic && r.topic) rec.topic = r.topic; if (!rec.hw && r.hw) rec.hw = r.hw;
+      if ((r.links || []).length) rec.links = [...(rec.links || []), ...r.links.filter(k => !(rec.links || []).some(x => x.u === k.u)).map(k => ({ ...k }))];
+      await put(rec);
+      for (const pf of planFilesOf(r.id)) { if (pf.purged) continue; const n = { ...pf, id: uid(), lessonId: l.id, blobRef: pf.blobRef || pf.id, addedAt: Date.now() }; delete n.updatedAt; delete n.unitBatch; await put(n); }
+      toast('Ablauf übernommen aus ' + fmtDay(r.date) + ' (' + cls(r.cls).name + ')'); after();
+    }, 'Übernehmen');
+  $('#dlg').classList.add('wide');
+  $('#psQ').oninput = e => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll('#dlg .psrc').forEach(x => x.hidden = q && !x.dataset.q.includes(q)); };
+}
+async function makeSubPDF(day) {
+  const JsPDF = await loadJsPDF(); const doc = new JsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, H = 297, mL = 20, mR = 12, mT = 12, mB = 14, INK = [31, 42, 55], RED = [168, 50, 45], BLUE = [47, 107, 136], MUTED = [95, 107, 120], LINE = [220, 223, 227], tw = W - mL - mR;
+  const dd = parse(day), title = 'Vertretung · ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ', ' + dd.getDate() + '. ' + MONTHS[dd.getMonth()] + ' ' + dd.getFullYear();
+  let y; const head = () => { doc.setFont('courier', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...RED); doc.text(pdfText('VERTRETUNGSBLATT · SCHULJAHR ' + (S.yearLabel || '')).toUpperCase(), mL, mT + 2);
+    doc.setFontSize(17); doc.setTextColor(...INK); doc.text(pdfText(title), mL, mT + 10); doc.setDrawColor(...INK); doc.setLineWidth(0.5); doc.line(mL, mT + 12.5, W - mR, mT + 12.5); y = mT + 20; };
+  const need = h => { if (y + h > H - mB) { doc.addPage(); head(); } };
+  const para = (t, o = {}) => { doc.setFont(o.mono ? 'courier' : 'helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(o.size || 9.5); doc.setTextColor(...(o.color || INK)); const ls = doc.splitTextToSize(pdfText(t), tw - (o.ind || 0)); ls.forEach(x => { need(4.6); doc.text(x, mL + (o.ind || 0), y); y += o.lh || 4.4; }); };
+  head();
+  const lessons = lessonsOfDay(day).filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt');
+  const duties = pauseList().filter(r => dutyAt(day, r)); if (duties.length) { para('Pausenaufsicht: ' + duties.map(r => pauseLabel(r)).join(', '), { bold: true, color: RED }); y += 2; }
+  for (const l of lessons) {
+    need(24); doc.setDrawColor(...BLUE); doc.setLineWidth(0.4); doc.line(mL, y - 3.5, W - mR, y - 3.5);
+    para(perLabel(l) + ' Std. · ' + timeLabel(l) + '   ' + cls(l.cls).name + ' · ' + (l.subj ? subjName(l.subj) : 'Vertretung') + (l.exam ? ' · ' + l.exam : ''), { mono: true, bold: true, size: 11, color: BLUE, lh: 5.5 });
+    para('Thema: ' + (l.topic || '–'), { bold: true, size: 10.5, lh: 5 });
+    if (l.plan) { y += 1; const ph = planPhases(l.plan, l); const blocks = String(l.plan).replace(/\r/g, '').split(/\n\s*\n/);
+      blocks.forEach(b => { const ls = b.split('\n').filter(x => x.trim()); if (!ls.length) return; const m = PHASE_RE.exec(ls[0]); const pp = m ? ph.find(x => x.name && ls[0].includes(x.name)) : null;
+        if (m) para((pp ? hm(pp.from) + '–' + hm(pp.to) + '  ' : '') + m[1] + ' min  ' + m[2].replace(/\*\*/g, ''), { bold: true, size: 9.5 }); else para(ls[0].replace(/\*\*/g, ''), { size: 9.5 });
+        ls.slice(1).forEach(x => para(x.replace(/\*\*/g, '').replace(/^\s*[-•]\s*/, '• '), { size: 9, ind: 4, color: /^(Material|Hinweis|Tipp):/i.test(x.trim()) ? MUTED : INK, lh: 4 })); y += 1; }); }
+    else para('Kein Stundenablauf eingetragen.', { size: 9, color: MUTED });
+    const mats = [...filesOfLesson(l.id).filter(f => !f.purged).map(f => f.name + (f.mode === 'copy' ? ' (' + (f.copies || 0) + '× kopiert)' : f.mode === 'airdrop' ? ' (per AirDrop)' : ' (Audio/Video)')), ...planFilesOf(l.id).filter(f => !f.purged).map(f => f.name + ' (Lehrkraft)')];
+    if (mats.length) para('Material: ' + mats.join('; '), { size: 9, color: MUTED });
+    if ((l.links || []).length) para('Links: ' + l.links.map(k => (k.t ? k.t + ' ' : '') + k.u).join('; '), { size: 9, color: MUTED });
+    const hwc = hwCheckOf(l); if (hwc) para('HA kontrollieren: ' + hwc.hw, { size: 9.5 });
+    if (l.hw) para('Hausaufgabe aufgeben: ' + l.hw, { size: 9.5, bold: true });
+    y += 5;
+  }
+  if (!lessons.length) para('An diesem Tag findet kein Unterricht statt.', { color: MUTED });
+  need(12); y += 2; para('Bitte die Materialien aus meinem Fach nehmen. Vielen Dank!', { size: 9, color: MUTED });
+  doc.setDrawColor(...RED); doc.setLineWidth(0.3); const n = doc.getNumberOfPages(); for (let i = 1; i <= n; i++) { doc.setPage(i); doc.line(mL - 4, mT, mL - 4, H - mB); doc.setFont('courier', 'normal'); doc.setFontSize(7); doc.setTextColor(...MUTED); doc.text('Seite ' + i + '/' + n, W - mR, H - 6, { align: 'right' }); }
+  const name = 'Vertretung_' + day + '.pdf', file = new File([doc.output('blob')], name, { type: 'application/pdf' });
+  if (navigator.maxTouchPoints > 1 && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); } } else downloadFile(file);
+  toast('PDF erstellt: ' + name);
+}
+
+/* ---------- 15 Phasen-Timer für den Beamer ---------- */
+let timerIv = null;
+function openTimer(lessonId) {
+  const d = $('#timerdlg'); let manual = null; const l = lessonId ? lessonFromId(lessonId) : null;
+  const fmt = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + pad(sec % 60); };
+  const tick = () => {
+    const now = new Date(), ns = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+    let name = '', left = null, next = '', pct = 0;
+    if (manual) { left = (manual.end - Date.now()) / 1000; name = manual.name; pct = 100 - left / manual.total * 100; }
+    else if (l && l.date === todayIso()) { const ph = planPhases(l.plan, l), cur = ph.find(x => ns >= x.from * 60 && ns < x.to * 60); if (cur) { name = cur.name; left = cur.to * 60 - ns; pct = (ns - cur.from * 60) / ((cur.to - cur.from) * 60) * 100; const i = ph.indexOf(cur); next = ph[i + 1] ? 'danach: ' + ph[i + 1].name : ''; } }
+    d.querySelector('.tmname').textContent = name || 'Timer';
+    d.querySelector('.tmtime').textContent = left === null ? '–:––' : fmt(left);
+    d.querySelector('.tmnext').textContent = next;
+    d.querySelector('.tmbar span').style.width = Math.max(0, Math.min(100, pct)) + '%';
+    d.classList.toggle('done', left !== null && left <= 0); d.classList.toggle('soon', left !== null && left > 0 && left <= 60);
+  };
+  d.innerHTML = '<button class="closebtn tmclose" aria-label="Timer schließen" title="Schließen">✕</button><div class="tmname"></div><div class="tmtime"></div><div class="tmbar"><span></span></div><div class="tmnext"></div>' +
+    '<div class="tmctl">' + [1, 3, 5, 10, 15, 20].map(m => '<button class="btn ghost small" data-tm="' + m + '">' + m + ' min</button>').join('') + (l && l.date === todayIso() && l.plan ? '<button class="btn ghost small" data-tm="0">Ablauf</button>' : '') + '</div>';
+  d.querySelectorAll('[data-tm]').forEach(b => b.onclick = () => { const m = +b.dataset.tm; manual = m ? { name: m + ' Minuten', end: Date.now() + m * 60000, total: m * 60 } : null; tick(); });
+  const close = () => d.close(); d.querySelector('.tmclose').onclick = close;
+  d.onclose = () => { clearInterval(timerIv); timerIv = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => { }); };
+  if (!(l && l.date === todayIso() && planPhases(l.plan, l).length)) manual = null;
+  d.showModal(); tick(); clearInterval(timerIv); timerIv = setInterval(tick, 1000);
+  try { if (d.requestFullscreen) d.requestFullscreen().catch(() => { }); } catch (e) { }
 }
 function renderBadges() {
   const open = all('todo').filter(t => !t.done && t.due && t.due <= todayIso()).length;
@@ -398,6 +517,7 @@ function todoRow(t, opts = {}) {
     (t.virtual ? '' : '<button class="x" data-edit-todo="' + esc(t.id) + '" aria-label="bearbeiten">✎</button>') + '</div>';
 }
 async function toggleTodo(id, done) {
+  if (/^x[pc]:/.test(id)) { const r = R.get(id.slice(3)); if (!r) return; r[id[1] === 'p' ? 'examPrep' : 'examCorr'] = done ? Date.now() : 0; await put(r); render(); return; }
   if (String(id).startsWith('pf:')) { const f = R.get(id.slice(3)); if (!f) return; f.distributed = done; f.distAt = done ? Date.now() : 0; await put(f); render(); return; }
   const t = R.get(id); if (!t) return;
   t.done = done; t.doneAt = done ? Date.now() : null; await put(t);
@@ -461,7 +581,7 @@ function renderWeek() {
   const we = addDays(ws, 4);
   $('#wkEyebrow').textContent = 'KW ' + isoWeek(ws) + ' · Schuljahr ' + S.yearLabel;
   $('#wkTitle').textContent = ws.getDate() + '.' + (ws.getMonth() !== we.getMonth() ? ' ' + MONTHS[ws.getMonth()] : '') + ' – ' + we.getDate() + '. ' + MONTHS[we.getMonth()] + (ws.getFullYear() !== we.getFullYear() ? ' ' + we.getFullYear() : '');
-  let h = days.map((d, i) => '<div class="gh' + (d === td ? ' today' : '') + '" style="grid-row:1;grid-column:' + (i + 2) + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small></div>').join('');
+  let h = days.map((d, i) => { const ev = eventsOn(d); return '<div class="gh' + (d === td ? ' today' : '') + '" style="grid-row:1;grid-column:' + (i + 2) + '">' + DAYS[i] + '<small>' + fmtShort(d) + '</small>' + (ev.length ? '<span class="ghev" title="' + esc(ev.map(evLabel).join(' · ')) + '">📅 ' + esc(evLabel(ev[0])) + (ev.length > 1 ? ' +' + (ev.length - 1) : '') + '</span>' : '') + '</div>'; }).join('');
   let row = 2; const rowOf = [];
   S.periods.forEach((p, r) => {
     if (pauseBefore(r)) {
@@ -509,6 +629,7 @@ function renderWeekOverview(days) {
   const todos = all('todo').filter(t => !t.done && ((t.due && t.due <= d4 && (t.due >= d0 || t.due < td || t.star)) || (t.star && !t.due))).sort((a, b) => (b.star ? 1 : 0) - (a.star ? 1 : 0) || (a.due || '9').localeCompare(b.due || '9'));
   const files = all('file').filter(f => { if (f.distributed || isMedia(f) || f.purged) return false; const ld = lessonDate(f.lessonId); return !f.lessonId ? true : (ld >= d0 && ld <= d4) || ld < td; }).sort((a, b) => lessonDate(a.lessonId).localeCompare(lessonDate(b.lessonId)));
   el.innerHTML = '<span class="step">Woche im Überblick</span><p class="note" style="margin:2px 0 10px;border:0;padding:0">Tippe auf eine Stunde, um sie zu öffnen.</p>' +
+    (() => { const ev = allRaw('event').filter(e => e.date >= d0 && e.date <= d4).sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99')); return '<span class="step">Kalender</span><h2>Termine</h2>' + ev.map(eventRow).join('') + '<button class="btn ghost small" id="wEvAdd" style="margin:6px 0 14px">+ Termin</button>'; })() +
     '<span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (todos.map(t => todoRow(t)).join('') || emptyStamp('Nichts offen ✓')) +
     '<div class="addline"><input class="t" id="wTodo" placeholder="To-do für diese Woche …" enterkeyhint="done"><button class="btn" id="wTodoAdd">+</button></div>' +
     '<span class="step" style="margin-top:16px">Stop 3</span><h2>Kopieren & AirDrop</h2>' + (files.map(f => { const ld = lessonDate(f.lessonId); return '<div class="copyrow"><input type="checkbox" data-dist="' + esc(f.id) + '" aria-label="erledigt" style="width:21px;height:21px;accent-color:var(--bus)">' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '') + '<span class="nm fopen" role="button" tabindex="0" title="Öffnen" data-fopen="' + esc(f.id) + '">' + esc(f.name) + (ld ? ' <small style="color:var(--muted)">' + fmtDay(ld) + '</small>' : '') + '</span><span class="n">' + (f.mode === 'airdrop' ? 'AirDrop' : (f.copies || 0) + '×') + '</span><button class="btn ghost small" data-fopen="' + esc(f.id) + '" aria-label="Öffnen" title="Öffnen">↗</button><button class="btn ghost small" data-share="' + esc(f.id) + '" aria-label="Teilen" title="Teilen">⇪</button></div>'; }).join('') || emptyStamp('Alles verteilt ✓'));
@@ -517,6 +638,7 @@ function renderWeekOverview(days) {
   el.querySelectorAll('[data-dist]').forEach(cb => cb.onchange = () => { const f = R.get(cb.dataset.dist); f.distributed = true; f.distAt = Date.now(); put(f).then(renderWeek); toast('Als verteilt markiert', () => { f.distributed = false; put(f).then(renderWeek); }); });
   const wa = () => { const v = $('#wTodo').value.trim(); if (!v) return; const due = days.includes(td) ? td : d0; put({ id: uid(), type: 'todo', title: v, done: false, due }).then(() => { renderWeek(); renderBadges(); $('#wTodo').focus(); }); };
   $('#wTodoAdd').onclick = wa; $('#wTodo').onkeydown = e => { if (e.key === 'Enter') wa(); };
+  bindEvents(el); $('#wEvAdd').onclick = () => editEvent(null, { date: days.includes(td) ? td : d0 });
 }
 function closeDetail() { selected = null; document.querySelectorAll('.les.sel').forEach(x => x.classList.remove('sel')); renderWeekOverview([0, 1, 2, 3, 4].map(i => iso(addDays(weekStart, i)))); }
 function renderDetail(l) {
@@ -1026,7 +1148,8 @@ async function makeWeekPDF() {
   const st = 'TRAVEL LOG · UNTERRICHT'; const sw = doc.getTextWidth(pdfText(st)) + 4; doc.roundedRect(W - mR - sw, mT + 4, sw, 5.5, 0.8, 0.8); doc.text(pdfText(st), W - mR - sw + 2, mT + 7.9);
   doc.setDrawColor(...INK); doc.setLineWidth(0.5); doc.line(mL, mT + 12.5, W - mR, mT + 12.5);
   // offene To-dos ohne Stunde (unten)
-  const open = all('todo').filter(t => !t.done && !t.lessonId && (!t.due || t.due <= days[4])).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const open = [...allRaw('event').filter(e => e.date >= days[0] && e.date <= days[4]).sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99')).map(e => ({ title: 'Termin ' + DAYS[(parse(e.date).getDay() + 6) % 7] + ' ' + evLabel(e), ev: true })),
+    ...all('todo').filter(t => !t.done && !t.lessonId && (!t.due || t.due <= days[4])).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'))];
   const todoRows = Math.ceil(Math.min(open.length, 16) / 2);
   const todoH = open.length ? 9 + todoRows * 4.4 : 0;
   // Raster
@@ -1059,9 +1182,9 @@ async function makeWeekPDF() {
   });
   if (open.length) {
     const y0 = gridBottom + 3; doc.setDrawColor(...BLUE); doc.setLineWidth(0.5); doc.line(mL, y0, W - mR, y0);
-    doc.setFont('courier', 'bold'); doc.setFontSize(9); doc.setTextColor(...INK); doc.text('Offene To-dos', mL, y0 + 4.5);
+    doc.setFont('courier', 'bold'); doc.setFontSize(9); doc.setTextColor(...INK); doc.text(open.some(t => t.ev) ? 'Termine & offene To-dos' : 'Offene To-dos', mL, y0 + 4.5);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8); const half = (W - mL - mR) / 2;
-    open.slice(0, 16).forEach((t, i) => { const cx = mL + (i % 2) * half, cy = y0 + 9 + Math.floor(i / 2) * 4.4; doc.setDrawColor(...MUTED); doc.setLineWidth(0.2); doc.rect(cx, cy - 2.3, 2.3, 2.3); doc.setTextColor(...INK); doc.text(doc.splitTextToSize(pdfText(t.title + (t.due ? ' (' + fmtShort(t.due) + ')' : '')), half - 6)[0], cx + 3.4, cy); });
+    open.slice(0, 16).forEach((t, i) => { const cx = mL + (i % 2) * half, cy = y0 + 9 + Math.floor(i / 2) * 4.4; doc.setDrawColor(...(t.ev ? RED : MUTED)); doc.setLineWidth(0.2); if (t.ev) doc.circle(cx + 1.15, cy - 1.15, 1.1); else doc.rect(cx, cy - 2.3, 2.3, 2.3); doc.setTextColor(...INK); doc.text(doc.splitTextToSize(pdfText(t.title + (t.due ? ' (' + fmtShort(t.due) + ')' : '')), half - 6)[0], cx + 3.4, cy); });
   }
   return doc;
 }
@@ -1115,7 +1238,7 @@ function timelineHTML(day, lessons, isToday) {
     if (!l) { if (!lessons.some(x => r > x.p && r < x.p + x.len)) h += '<div class="trow free"><div class="tm"><b>' + (r + 1) + '.</b>' + esc(S.periods[r][0]) + '</div><div>frei</div><div></div></div>'; continue; }
     const nt = todosOfLesson(l.id).filter(t => !t.done).length;
     const isNow = isToday && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]);
-    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + (hwCheckOf(l) ? '<span class="hwtag">HA: ' + esc(hwCheckOf(l).hw) + '</span>' : '') + (isNow ? liveHTML(l) : '') + '</div><div class="td">' + ((l.links || []).length ? '🔗 ' : '') + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
+    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + (hwCheckOf(l) ? '<span class="hwtag">HA: ' + esc(hwCheckOf(l).hw) + '</span>' : '') + (isNow ? liveHTML(l) + '<button class="btn ghost small tmrbtn" data-timer="' + esc(l.id) + '">⛶ Timer</button>' : '') + (isToday && !isNow && !l.notes && !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt' && nm > toMin(S.periods[l.p + l.len - 1][1]) ? '<button class="notebtn" data-note="' + esc(l.id) + '">✎ Wie lief die ' + esc(cls(l.cls).name) + '? Bemerkung eintragen</button>' : '') + '</div><div class="td">' + ((l.links || []).length ? '🔗 ' : '') + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
   }
   return h + '</div>';
 }
@@ -1129,7 +1252,7 @@ function openLesson(id) {
   d.innerHTML = '<div class="sheethead"><div><span class="step">' + fmtDay(l.date) + ' · ' + perLabel(l) + ' Std · ' + esc(timeLabel(l)) + '</span><h2 class="clsbig">' + esc(cls(l.cls).name) + ' · ' + esc(l.subj ? subjName(l.subj) : 'Vertretung') + (l.len > 1 ? ' <small>Doppelstunde</small>' : '') + (l.sub || l.status === 'verlegt' ? '' : ' <button type="button" class="pen" id="lsClsSubj" aria-label="Klasse/Fach ändern" title="Klasse/Fach ändern">✎</button>') + ' ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span>' : '') + '</h2></div><button class="closebtn" id="lsClose" aria-label="Schließen" title="Schließen">✕</button></div>' +
     '<div class="sheetbody"><div class="sheetcol">' +
     '<label class="f" for="lsTopic">Grobthema</label><input class="t" id="lsTopic" value="' + esc(l.topic || '') + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
-    '<div class="lhead"><label class="f" for="lsPlan">Stundenablauf</label>' + (l.plan ? '<button type="button" class="btn ghost small" id="lsPlanEdit">✎ Bearbeiten</button>' : '') + '</div>' +
+    '<div class="lhead"><label class="f" for="lsPlan">Stundenablauf</label><span class="row" style="gap:6px"><button type="button" class="btn ghost small" id="lsPlanCopy">⧉ Aus früherer Stunde</button>' + (l.plan ? '<button type="button" class="btn ghost small" id="lsPlanTimer">⛶ Timer</button><button type="button" class="btn ghost small" id="lsPlanEdit">✎ Bearbeiten</button>' : '') + '</span></div>' +
     (l.plan ? '<div id="lsPlanView">' + planHTML(l.plan, l) + '</div>' : '') +
     '<textarea class="t" id="lsPlan" rows="11"' + (l.plan ? ' hidden' : '') + ' placeholder="5\' **Einstieg** Bildimpuls&#10;&#10;15\' **Erarbeitung** Text S. 42&#10;Material: Buch&#10;&#10;Mit Minuten am Zeilenanfang rechnet die App die Uhrzeiten aus.">' + esc(l.plan || '') + '</textarea>' +
     plans.map(f => fl(f, true)).join('') + pickLabel('btn ghost small', '+ Datei zum Ablauf', 'lsplan', ' style="margin-top:6px"') +
@@ -1158,6 +1281,8 @@ function openLesson(id) {
   const addT = () => { const v = $('#lsTodoIn').value.trim(); if (!v) return; flush().then(() => put(ensureLesson(l))).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { openLesson(id); setTimeout(() => $('#lsTodoIn').focus(), 30); }); };
   $('#lsTodoAdd').onclick = addT; $('#lsTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(d); bindToolWin(d);
+  $('#lsPlanCopy').onclick = () => flush().then(() => pickPlanSource(l, () => openLesson(id)));
+  if ($('#lsPlanTimer')) $('#lsPlanTimer').onclick = () => flush().then(() => openTimer(l.id));
   if ($('#lsClsSubj')) $('#lsClsSubj').onclick = () => flush().then(() => editClsSubj(l, () => { openLesson(id); render(); }));
   $('#lsLinkAdd').onclick = () => flush().then(() => addLink(l, () => openLesson(id))); bindLinks(d, l, () => flush().then(() => openLesson(id)));
   d.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
@@ -1211,8 +1336,11 @@ function renderToday() {
     '<div class="row"><button class="btn ghost" id="dPrev"' + (prevD ? '' : ' disabled') + ' aria-label="Vorheriger Schultag">‹</button><button class="btn ghost" id="dToday"' + (day === first ? ' disabled' : '') + '>Heute</button><button class="btn ghost" id="dNext"' + (nextD ? '' : ' disabled') + ' aria-label="Nächster Schultag">›</button><span class="stamp">' + lessons.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt').reduce((a, l) => a + (l.len || 1), 0) + ' Stunden</span></div></div>' +
     '<div class="chips daychips">' + chips.map(d => { const x = parse(d); const wk = isoWeek(x) !== isoWeek(parse(td)); return '<button class="chip" data-day="' + d + '"' + (d === day ? ' aria-pressed="true"' : '') + (wk ? ' style="--c:var(--bus)"' : '') + '>' + DAYS[(x.getDay() + 6) % 7] + ' ' + fmtShort(d) + (dayHasStuff(d) ? '<i class="dot" aria-label="To-dos oder Kopien"></i>' : '') + '</button>'; }).join('') + '</div>' +
     backupBanner() + holidayBanner(td) +
+    weekCheckHTML() +
     '<div class="cols"><div><div class="card"><span class="step">Stop 1</span><h2>Stunden</h2>' +
-    timelineHTML(day, lessons, isToday) + '</div>' +
+    timelineHTML(day, lessons, isToday) + (lessons.length ? '<div class="row" style="margin-top:10px"><button class="btn ghost small" id="hSubPdf">Vertretungsblatt (PDF)</button></div>' : '') + '</div>' +
+    (() => { const ev = [], lim = iso(addDays(parse(day), 13)); for (const e of allRaw('event')) if (e.date >= day && e.date <= lim) ev.push(e); ev.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99'));
+      return '<div class="card"><span class="step">Kalender</span><h2>Termine</h2>' + (ev.length ? ev.map(eventRow).join('') : '<p class="note" style="border:0;margin:0">Keine Termine in den nächsten 2 Wochen.</p>') + '<button class="btn ghost small" id="hEvAdd" style="margin-top:8px">+ Termin</button></div>'; })() +
     (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(c => toolsOfClass(c).length); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + toolBtns(toolsOfClass(c)) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || emptyStamp('Nichts Dringendes ✓')) +
@@ -1233,6 +1361,11 @@ function renderToday() {
   $('#dToday').onclick = () => setDay(first);
   el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => setDay(b.dataset.day));
   $('#hTodoAdd').onclick = ha; $('#hTodo').onkeydown = e => { if (e.key === 'Enter') ha(); };
+  bindEvents(el); $('#hEvAdd').onclick = () => editEvent(null, { date: day });
+  if ($('#wcDone')) $('#wcDone').onclick = () => { localStorage.setItem('tl-wcheck', iso(monday(new Date()))); render(); };
+  if ($('#hSubPdf')) $('#hSubPdf').onclick = () => makeSubPDF(day).catch(e => toast('PDF konnte nicht erstellt werden: ' + e.message));
+  el.querySelectorAll('[data-note]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openLesson(b.dataset.note); setTimeout(() => { const n = $('#lsNotes'); if (n) { n.focus(); n.scrollIntoView({ block: 'center' }); } }, 80); });
+  el.querySelectorAll('[data-timer]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openTimer(b.dataset.timer); });
 }
 
 /* ---------- Dateien ---------- */
