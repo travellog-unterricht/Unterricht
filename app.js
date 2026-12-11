@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.24.0'
+const APP_VERSION = '1.25.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -188,6 +188,8 @@ function nextLessonOf(l, dir = 1) {
   }
   return null;
 }
+function hwCheckOf(l) { if (l.sub) return null; const x = nextLessonOf(l, -1); return x && x.hw ? x : null; }
+const hwBox = l => { const x = hwCheckOf(l); return x ? '<div class="hwcheck"><b>HA kontrollieren</b>' + esc(x.hw) + '<small>aufgegeben ' + fmtDay(x.date) + '</small></div>' : ''; };
 function lastWithTopic(l) { let x = l; for (let i = 0; i < 40; i++) { x = nextLessonOf(x, -1); if (!x) return null; if ((x.topic || x.notes) && x.status !== 'ausgefallen') return x; } return null; }
 const todosOfLesson = id => all('todo').filter(t => t.lessonId === id);
 const filesOfLesson = id => all('file').filter(f => f.lessonId === id);
@@ -240,10 +242,100 @@ function go(v) {
 function render() {
   { const d = new Date(); $('#brandDate').textContent = DAYS_LONG[(d.getDay() + 6) % 7].slice(0, 2) + ', ' + d.getDate() + '. ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear(); }
   renderBadges(); renderSyncInfo();
-  ({ heute: renderToday, woche: renderWeek, todo: renderTodos, dateien: renderFiles, tools: renderTools, sync: renderSync, settings: renderSettings })[view]();
+  ({ heute: renderToday, woche: renderWeek, todo: renderTodos, dateien: renderFiles, tools: renderTools, logbuch: renderLog, sync: renderSync, settings: renderSettings })[view]();
   if (lesRefresh && $('#lesdlg').open) lesRefresh();
 }
 let lesRefresh = null;
+/* ---------- Logbuch (1.25): Klassenbuch, Tests, Suche ---------- */
+function schoolYear() { const d = new Date(), y = d.getMonth() >= 7 ? d.getFullYear() : d.getFullYear() - 1; const inY = v => v && v >= y + '-08-01' && v <= (y + 1) + '-09-30'; return { y, from: inY(S.yearStart) ? S.yearStart : y + '-09-01', h2: (y + 1) + '-02-01', to: inY(S.yearEnd) ? S.yearEnd : (y + 1) + '-07-31' }; }
+const hjOf = (d, sy) => d < sy.h2 ? 1 : 2;
+function classBook(c, part) {
+  const sy = schoolYear(), from = part === 2 ? sy.h2 : sy.from, to = part === 1 ? iso(addDays(parse(sy.h2), -1)) : sy.to, td = todayIso(), end = to < td ? to : td;
+  const out = []; for (let d = parse(from); iso(d) <= end; d = addDays(d, 1)) { const di = iso(d); if (d.getDay() % 6 === 0) continue; for (const l of lessonsOfDay(di)) if (l.cls === c) out.push(l); }
+  return out;
+}
+const lessonNote = l => [l.status === 'ausgefallen' ? 'entfällt' : '', l.status === 'verlegt' ? 'verlegt ' + (lessonStamp(l) || '') : '', l.movedFrom ? 'verlegt' : '', l.sub ? 'Vertretung' : '', l.changed ? 'geändert' : '', l.exam || ''].filter(Boolean).join(' · ');
+function renderLog() {
+  const el = $('#v-logbuch'); ui.logTab = ui.logTab || 'kb'; const sy = schoolYear();
+  if (!ui.logCls || !cls(ui.logCls).name) ui.logCls = (S.classes[0] || {}).id || '';
+  if (!ui.logPart) ui.logPart = hjOf(todayIso(), sy);
+  const tabs = '<div class="seg" id="lgTabs">' + [['kb', 'Klassenbuch'], ['tests', 'Tests'], ['suche', 'Suche']].map(([k, n]) => '<button data-lt="' + k + '"' + (ui.logTab === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div>';
+  let body = '';
+  if (ui.logTab === 'kb') {
+    const ls = classBook(ui.logCls, ui.logPart), held = ls.filter(l => l.status !== 'ausgefallen' && l.status !== 'verlegt'), no = held.filter(l => !l.topic).length;
+    body = '<div class="row lgbar">' + clsChips(ui.logCls, 'lgcls').replace('<button class="chip" data-lgcls=""' + (!ui.logCls ? ' aria-pressed="true"' : '') + '>Alle Klassen</button>', '') +
+      '<div class="seg">' + [[1, '1. Halbjahr'], [2, '2. Halbjahr'], [0, 'Schuljahr']].map(([k, n]) => '<button data-lp="' + k + '"' + (ui.logPart === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div>' +
+      '<button class="btn" id="lgPdf"' + (ls.length ? '' : ' disabled') + '>PDF erstellen</button></div>' +
+      '<p class="note">' + held.length + ' Stunden gehalten' + (ls.length - held.length ? ' · ' + (ls.length - held.length) + ' entfallen/verlegt' : '') + (no ? ' · <b style="color:var(--shield)">' + no + ' ohne Thema</b>' : '') + ' · bis heute</p>' +
+      (ls.length ? '<table class="ftable kbtable"><tr><th>Datum</th><th>Std.</th><th>Fach</th><th>Thema</th><th>Hausaufgabe</th><th>Vermerk</th></tr>' + ls.map(l => '<tr data-lgo="' + esc(l.id) + '" class="' + (l.status === 'ausgefallen' || l.status === 'verlegt' ? 'dist' : '') + '"><td class="mono">' + fmtDay(l.date) + '</td><td class="mono">' + perLabel(l) + '</td><td>' + esc(l.subj) + '</td><td>' + (l.topic ? esc(l.topic) : '<i style="color:var(--shield)">fehlt</i>') + '</td><td>' + esc(l.hw || '') + '</td><td>' + esc(lessonNote(l)) + '</td></tr>').join('') + '</table>' : emptyStamp('Noch keine Stunden'));
+  } else if (ui.logTab === 'tests') {
+    const ex = all('lesson').filter(r => r.exam && r.date >= sy.from && r.date <= sy.to).map(r => lessonFromId(r.id) || r).filter(r => r.exam);
+    const td = todayIso();
+    body = '<div class="testgrid">' + S.classes.map(c => { const list = ex.filter(r => r.cls === c.id).sort((a, b) => a.date.localeCompare(b.date)); if (!list.length) return '';
+      const cnt = hj => { const m = {}; list.filter(r => hjOf(r.date, sy) === hj && r.status !== 'ausgefallen').forEach(r => m[r.exam] = (m[r.exam] || 0) + 1); return Object.entries(m).map(([k, v]) => v + '× ' + esc(k)).join(', ') || '–'; };
+      return '<div class="card tcard" style="--c:' + esc(c.color) + '"><h2><span class="pill" style="--c:' + esc(c.color) + '">' + esc(c.name) + '</span></h2><p class="tcount"><b>1. HJ</b> ' + cnt(1) + '<br><b>2. HJ</b> ' + cnt(2) + '</p>' +
+        list.map(r => '<div class="trow2' + (r.date < td ? ' past' : '') + '" data-lgo="' + esc(r.id) + '"><span class="mono">' + fmtDay(r.date) + '</span><span class="stamp">' + esc(r.exam) + '</span><span class="tt">' + esc(r.topic || '') + (r.status === 'ausgefallen' ? ' <i>(entfällt)</i>' : '') + '</span></div>').join('') + '</div>'; }).join('') + '</div>';
+    if (!ex.length) body = emptyStamp('Noch keine Tests markiert');
+    body += '<p class="note">Tests markierst du in der Woche über ··· → „Test / Klassenarbeit markieren“ oder über eingelesene Einheiten.</p>';
+  } else {
+    body = '<input class="t" id="lgQ" type="search" placeholder="Suchen in Themen, Abläufen, Hausaufgaben, To-dos, Dateien …" value="' + esc(ui.logQ || '') + '" enterkeyhint="search" autocomplete="off"><div id="lgRes"></div>';
+  }
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Logbuch · Schuljahr ' + esc(S.yearLabel || (sy.y + '/' + String(sy.y + 1).slice(2))) + '</span><h1>' + ({ kb: 'Klassenbuch', tests: 'Tests & Klassenarbeiten', suche: 'Suche' })[ui.logTab] + '</h1></div>' + tabs + '</div>' + body;
+  el.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { ui.logTab = b.dataset.lt; render(); if (ui.logTab === 'suche') setTimeout(() => $('#lgQ') && $('#lgQ').focus(), 30); });
+  el.querySelectorAll('[data-lgcls]').forEach(b => b.onclick = () => { ui.logCls = b.dataset.lgcls; render(); });
+  el.querySelectorAll('[data-lp]').forEach(b => b.onclick = () => { ui.logPart = +b.dataset.lp; render(); });
+  el.querySelectorAll('[data-lgo]').forEach(b => b.onclick = () => openLesson(b.dataset.lgo));
+  if ($('#lgPdf')) $('#lgPdf').onclick = () => makeBookPDF(ui.logCls, ui.logPart).catch(e => toast('PDF konnte nicht erstellt werden: ' + e.message));
+  if ($('#lgQ')) { let tm = null; $('#lgQ').oninput = e => { ui.logQ = e.target.value; clearTimeout(tm); tm = setTimeout(searchResults, 150); }; searchResults(); }
+}
+function snip(text, q) { const t = String(text || '').replace(/\*\*/g, '').replace(/\s+/g, ' '), i = t.toLowerCase().indexOf(q); if (i < 0) return ''; const a = Math.max(0, i - 40), b = Math.min(t.length, i + q.length + 60);
+  return (a ? '…' : '') + esc(t.slice(a, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length, b)) + (b < t.length ? '…' : ''); }
+function searchResults() {
+  const box = $('#lgRes'); if (!box) return; const q = (ui.logQ || '').trim().toLowerCase();
+  if (q.length < 2) { box.innerHTML = '<p class="note">Mindestens 2 Zeichen eingeben.</p>'; return; }
+  const hit = (...xs) => xs.some(x => String(x || '').toLowerCase().includes(q));
+  const les = all('lesson').filter(r => hit(r.topic, r.plan, r.notes, r.hw, r.exam, r.unitTitle, ...(r.links || []).map(k => k.t + ' ' + k.u))).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 60);
+  const tds = allRaw('todo').filter(t => hit(t.title, t.info)).slice(0, 30), fs = [...allRaw('file'), ...allRaw('planfile')].filter(f => hit(f.name)).slice(0, 30), tls = allRaw('tool').filter(t => hit(t.name, t.desc));
+  const sec = (n, list) => list.length ? '<label class="f">' + n + ' (' + list.length + ')</label>' + list.join('') : '';
+  box.innerHTML = (sec('Stunden', les.map(r => { const which = [['Thema', r.topic], ['Hausaufgabe', r.hw], ['Ablauf', r.plan], ['Bemerkung', r.notes], ['Einheit', r.unitTitle], ['Test', r.exam], ['Link', (r.links || []).map(k => k.t + ' ' + k.u).join(' ')]].find(([, v]) => String(v || '').toLowerCase().includes(q));
+      return '<div class="sres" data-lgo="' + esc(r.id) + '" style="--c:' + esc(color(r.cls)) + '"><span class="mono">' + fmtDay(r.date) + ', ' + (r.p + 1) + '.</span><span class="pill" style="--c:' + esc(color(r.cls)) + '">' + esc(cls(r.cls).name) + '</span><span class="sx"><b>' + esc(r.topic || '–') + '</b>' + (which && which[0] !== 'Thema' ? '<small>' + which[0] + ': ' + snip(which[1], q) + '</small>' : '') + '</span></div>'; })) +
+    sec('To-dos', tds.map(t => '<div class="sres" data-stodo="' + esc(t.id) + '"><span class="mono">' + (t.due ? fmtDay(t.due) : '–') + '</span>' + (t.cls ? '<span class="pill" style="--c:' + esc(color(t.cls)) + '">' + esc(cls(t.cls).name) + '</span>' : '') + '<span class="sx">' + snip(t.title + (t.info ? ' · ' + t.info : ''), q) + (t.done ? ' <small>erledigt</small>' : '') + '</span></div>')) +
+    sec('Dateien', fs.map(f => '<div class="sres" ' + (f.purged ? '' : isMedia(f) ? 'data-play="' + esc(f.id) + '"' : 'data-fopen="' + esc(f.id) + '"') + '><span class="ext">' + esc(extOf(f.name)) + '</span><span class="sx">' + snip(f.name, q) + '<small>' + (f.lessonId ? shortLabel(f.lessonId) : 'ohne Stunde') + (f.purged ? ' · Datei entfernt' : '') + '</small></span></div>')) +
+    sec('Tools', tls.map(t => '<div class="sres" data-toolwin="' + esc(t.id) + '"><span class="ext">HTML</span><span class="sx">' + snip(t.name, q) + '</span></div>'))) || emptyStamp('Nichts gefunden');
+  box.querySelectorAll('[data-lgo]').forEach(b => b.onclick = () => openLesson(b.dataset.lgo));
+  box.querySelectorAll('[data-stodo]').forEach(b => b.onclick = () => editTodo(R.get(b.dataset.stodo)));
+  bindToolWin(box);
+}
+async function makeBookPDF(c, part) {
+  const JsPDF = await loadJsPDF(); const doc = new JsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, H = 297, mL = 20, mR = 10, mT = 12, mB = 12, INK = [31, 42, 55], RED = [168, 50, 45], BLUE = [47, 107, 136], MUTED = [95, 107, 120], LINE = [220, 223, 227];
+  const ls = classBook(c, part), pn = ({ 1: '1. Halbjahr', 2: '2. Halbjahr', 0: 'Schuljahr' })[part];
+  const cols = [['Datum', 22], ['Std.', 12], ['Fach', 12], ['Thema', 70], ['Hausaufgabe', 40], ['Vermerk', W - mL - mR - 156]];
+  let y; const head = first => {
+    doc.setFont('courier', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...RED); doc.text(pdfText('KLASSENBUCH · ' + pn + ' · SCHULJAHR ' + (S.yearLabel || '')).toUpperCase(), mL, mT + 2);
+    doc.setFontSize(18); doc.setTextColor(...INK); doc.text(pdfText('Klasse ' + cls(c).name), mL, mT + 10);
+    doc.setFontSize(7.5); doc.setTextColor(...RED); doc.setDrawColor(...RED); doc.setLineWidth(0.4); const st = 'TRAVEL LOG · UNTERRICHT', sw = doc.getTextWidth(st) + 4; doc.roundedRect(W - mR - sw, mT + 4, sw, 5.5, 0.8, 0.8); doc.text(st, W - mR - sw + 2, mT + 7.9);
+    doc.setDrawColor(...INK); doc.setLineWidth(0.5); doc.line(mL, mT + 12.5, W - mR, mT + 12.5);
+    y = mT + 19; let x = mL; doc.setFont('courier', 'bold'); doc.setFontSize(8); doc.setTextColor(...BLUE); cols.forEach(([n, w]) => { doc.text(pdfText(n.toUpperCase()), x, y); x += w; });
+    doc.setDrawColor(...BLUE); doc.setLineWidth(0.3); doc.line(mL, y + 1.5, W - mR, y + 1.5); y += 6;
+  };
+  head(true);
+  doc.setDrawColor(...RED); doc.setLineWidth(0.2);
+  for (const l of ls) {
+    const cells = [fmtDay(l.date), perLabel(l), l.subj, l.topic || '', l.hw || '', lessonNote(l)].map((t, i) => doc.setFont('helvetica', i === 3 ? 'bold' : 'normal').setFontSize(9) && doc.splitTextToSize(pdfText(t), cols[i][1] - 2));
+    const h = Math.max(...cells.map(x => x.length)) * 4 + 2;
+    if (y + h > H - mB) { doc.addPage(); head(false); }
+    let x = mL; const off = l.status === 'ausgefallen' || l.status === 'verlegt';
+    cells.forEach((t, i) => { doc.setFont(i < 2 ? 'courier' : 'helvetica', i === 3 && !off ? 'bold' : 'normal'); doc.setFontSize(9); doc.setTextColor(...(off ? MUTED : i === 3 && !l.topic ? RED : INK)); doc.text(t, x, y); x += cols[i][1]; });
+    doc.setDrawColor(...LINE); doc.setLineWidth(0.2); doc.line(mL, y + h - 3.2, W - mR, y + h - 3.2); y += h;
+  }
+  doc.setDrawColor(...RED); doc.setLineWidth(0.3); doc.line(mL - 4, mT, mL - 4, H - mB);
+  const n = doc.getNumberOfPages(); for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('courier', 'normal'); doc.setFontSize(7); doc.setTextColor(...MUTED); doc.text(pdfText('Stand ' + fmtDay(todayIso()) + ' · Seite ' + i + '/' + n), W - mR, H - 6, { align: 'right' }); }
+  const blob = doc.output('blob'), name = 'Klassenbuch_' + cls(c).name + '_' + pn.replace(/[^\wäöü]+/gi, '-') + '.pdf';
+  const file = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.maxTouchPoints > 1 && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e.name !== 'AbortError') downloadFile(file); } } else downloadFile(file);
+  toast('PDF erstellt: ' + name);
+}
 function renderBadges() {
   const open = all('todo').filter(t => !t.done && t.due && t.due <= todayIso()).length;
   $('#bTodo').textContent = open || ''; $('#bTodo').hidden = !open;
@@ -450,7 +542,8 @@ function renderDetail(l) {
     (l.status === 'verlegt' ? '<div class="prev" style="margin-top:8px"><b>Verlegt</b>Diese Stunde findet am ' + esc(unitLabel(l.movedTo)) + ' Stunde statt.</div>' : '') +
     (l.movedFrom ? '<div class="prev" style="margin-top:8px"><b>Verlegte Stunde</b>Ursprünglich am ' + esc(unitLabel(l.movedFrom)) + ' Stunde.</div>' : '') +
     '<button class="btn ghost openles" id="dOpen">▤ Ablauf & Bemerkungen' + (l.plan || l.notes || planFilesOf(l.id).length ? ' <span class="stamp">notiert</span>' : '') + '</button>' +
-    '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
+    hwBox(l) + '<label class="f" for="dTopic">Grobthema</label><input class="t" id="dTopic" value="' + esc(l.topic) + '" placeholder="z. B. Unit 3: Simple past" enterkeyhint="done">' +
+    '<label class="f" for="dHw">Hausaufgabe</label><input class="t" id="dHw" value="' + esc(l.hw || '') + '" placeholder="z. B. WB S. 30/1" enterkeyhint="done">' +
     '<label class="f">Wichtige To-dos</label><div id="dTodos">' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="dTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="dTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
     '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span>' + fileName(f) + fileBtns(f) + '</div>').join('') +
@@ -466,6 +559,7 @@ function renderDetail(l) {
   const ti = $('#dTopic');
   ti.onchange = () => save(r => r.topic = ti.value.trim()).then(() => renderWeekGridOnly());
   ti.onkeydown = e => { if (e.key === 'Enter') ti.blur(); };
+  const hwi = $('#dHw'); hwi.onchange = () => save(r => r.hw = hwi.value.trim()); hwi.onkeydown = e => { if (e.key === 'Enter') hwi.blur(); };
   const addT = () => { const v = $('#dTodoIn').value.trim(); if (!v) return; save(() => { }).then(() => put({ id: uid(), type: 'todo', title: v, done: false, cls: l.cls, due: l.date, lessonId: l.id })).then(() => { renderWeek(); $('#dTodoIn').focus(); }); };
   $('#dTodoAdd').onclick = addT; $('#dTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(el);
@@ -656,6 +750,7 @@ async function moveToNext(l, nxt) {
   const movedTodos = todosOfLesson(l.id).filter(t => !t.done), movedFiles = filesOfLesson(l.id);
   dst.topic = [src.topic, dst.topic].filter(Boolean).join(' · ');
   if ((src.links || []).length) { dst.links = [...(dst.links || []), ...src.links]; src.links = []; }
+  if (src.hw) { dst.hw = [src.hw, dst.hw].filter(Boolean).join(' · '); src.hw = ''; }
   src.topic = ''; await put(src); await put(dst);
   for (const t of movedTodos) { t.lessonId = dst.id; t.due = dst.date; await put(t); }
   for (const f of movedFiles) { f.lessonId = dst.id; await put(f); }
@@ -686,6 +781,23 @@ function planToText(a) {
   }).join('\n\n');
 }
 const PHASE_RE = /^\s*(\d{1,3})\s*(?:'|’|′|min\.?|Min\.?)\s*[-–:]?\s*(.*)$/;
+/* Phasen mit Uhrzeiten (Minuten seit Mitternacht) – für den Live-Ablauf */
+function planPhases(text, l) {
+  const pers = S.periods.slice(l.p, l.p + (l.len || 1)).map(p => [toMin(p[0]), toMin(p[1])]); if (!pers.length) return [];
+  let cur = pers[0][0], pi = 0; const out = [];
+  const advance = mins => { let rest = mins; while (rest > 0) { const end = pers[pi] ? pers[pi][1] : Infinity; if (cur + rest <= end) { cur += rest; rest = 0; } else { rest -= end - cur; pi++; if (!pers[pi]) { cur = end + rest; rest = 0; } else cur = pers[pi][0]; } } };
+  for (const ln of String(text || '').replace(/\r/g, '').split('\n')) { const m = PHASE_RE.exec(ln); if (!m) continue; if (pers[pi] && cur >= pers[pi][1] && pers[pi + 1]) { pi++; cur = pers[pi][0]; } const from = cur; advance(+m[1]);
+    const bm = /\*\*(.+?)\*\*/.exec(m[2]); out.push({ from, to: cur, mins: +m[1], name: (bm ? bm[1] : m[2].replace(/\*\*/g, '')).trim().slice(0, 40) || 'Phase' }); }
+  return out;
+}
+function liveHTML(l) {
+  const nm = nowMin(), st = toMin(S.periods[l.p][0]), en = toMin(S.periods[l.p + (l.len || 1) - 1][1]); if (nm < st || nm > en) return '';
+  const pct = Math.max(0, Math.min(100, Math.round((nm - st) / (en - st) * 100))), ph = planPhases(l.plan, l), i = ph.findIndex(x => nm >= x.from && nm < x.to);
+  const left = m => m <= 1 ? 'noch 1 Min.' : 'noch ' + m + ' Min.';
+  const head = i >= 0 ? '▶ <b>' + esc(ph[i].name) + '</b> · ' + left(ph[i].to - nm) + (ph[i + 1] ? '<span class="lvnext">danach: ' + esc(ph[i + 1].name) + '</span>' : '<span class="lvnext">letzte Phase</span>')
+    : (ph.length && nm >= ph[ph.length - 1].to ? 'Ablauf geschafft · ' + left(en - nm) + ' bis Stundenende' : left(en - nm) + ' bis Stundenende');
+  return '<div class="live"><span class="lvph">' + head + '</span><div class="lvbar" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100">' + ph.map(x => '<i style="left:' + ((x.from - st) / (en - st) * 100).toFixed(1) + '%"></i>').join('') + '<span style="width:' + pct + '%"></span></div></div>';
+}
 const inl = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const hm = m => Math.floor(m / 60) + ':' + pad(m % 60);
 function planHTML(text, l) {
@@ -697,12 +809,13 @@ function planHTML(text, l) {
   const blocks = []; let b = null;
   for (const ln of lines) {
     const m = PHASE_RE.exec(ln);
-    if (m) { const mins = +m[1]; if (pers[pi] && cur >= pers[pi][1] && pers[pi + 1]) { pi++; cur = pers[pi][0]; } const from = cur; advance(mins); sum += mins; b = { time: hm(from) + '–' + hm(cur), mins, lines: [m[2]] }; blocks.push(b); }
+    if (m) { const mins = +m[1]; if (pers[pi] && cur >= pers[pi][1] && pers[pi + 1]) { pi++; cur = pers[pi][0]; } const from = cur; advance(mins); sum += mins; b = { time: hm(from) + '–' + hm(cur), mins, lines: [m[2]], f: from, t: cur }; blocks.push(b); }
     else { if (!b) { b = { time: '', lines: [] }; blocks.push(b); } b.lines.push(ln); }
   }
   const body = ls => { const out = []; let para = []; const flush = () => { if (para.length) out.push('<p>' + para.join('<br>') + '</p>'); para = []; };
     ls.forEach((x, i) => { if (!x.trim()) { flush(); return; } if (/^(Material|Hinweis|Tipp|HA|Hausaufgabe):/i.test(x.trim())) { flush(); out.push('<p class="pmeta">' + inl(x.trim()) + '</p>'); return; } para.push(i === 0 && x ? inl(x) : inl(x.replace(/^\s*[-•]\s*/, '• '))); }); flush(); return out.join(''); };
-  return '<div class="plan">' + blocks.map(bl => '<div class="ph' + (bl.time ? '' : ' intro') + '">' + (bl.time ? '<div class="pt">' + bl.time + '<small>' + bl.mins + ' min</small></div>' : '') + '<div class="pb">' + body(bl.lines) + '</div></div>').join('') +
+  const live = l.date === todayIso() ? nowMin() : -1;
+  return '<div class="plan">' + blocks.map(bl => '<div class="ph' + (bl.time ? '' : ' intro') + (bl.time && live >= bl.f && live < bl.t ? ' cur' : bl.time && live >= bl.t ? ' past' : '') + '">' + (bl.time ? '<div class="pt">' + bl.time + '<small>' + bl.mins + ' min</small></div>' : '') + '<div class="pb">' + body(bl.lines) + '</div></div>').join('') +
     (sum ? '<div class="psum' + (sum !== total ? ' off' : '') + '">Geplant ' + sum + ' min · Stunde ' + total + ' min</div>' : '') + '</div>';
 }
 /* ---------- Unterrichtseinheit einlesen (ZIP mit einheit.json, Format: Einheiten-Format.md) ---------- */
@@ -752,7 +865,7 @@ async function applyUnit(m, targets, getFile, shared = {}) {
   const batch = uid(), title = m.titel || 'Einheit'; let nf = 0;
   for (let i = 0; i < targets.length; i++) {
     const l = targets[i], st = m.stunden[i];
-    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = planToText(st.ablauf); if (st.test) rec.exam = String(st.test); if (Array.isArray(st.links)) rec.links = st.links.map(k => typeof k === 'string' ? { t: '', u: normUrl(k) } : { t: String(k.titel || k.title || ''), u: normUrl(k.url) }).filter(k => k.u); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    const rec = ensureLesson(l); rec.topic = String(st.thema || '').trim(); if (st.ablauf) rec.plan = planToText(st.ablauf); if (st.test) rec.exam = String(st.test); if (st.hausaufgabe) rec.hw = String(st.hausaufgabe).trim(); if (Array.isArray(st.links)) rec.links = st.links.map(k => typeof k === 'string' ? { t: '', u: normUrl(k) } : { t: String(k.titel || k.title || ''), u: normUrl(k.url) }).filter(k => k.u); rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
     for (const t of st.todos || []) { const tp = typeof t === 'object' && t ? { title: String(t.aufgabe || t.text || ''), info: String(t.info || '') } : splitTodo(t); await put({ id: uid(), type: 'todo', title: tp.title, info: tp.info, done: false, cls: l.cls, due: l.date, lessonId: l.id, unitBatch: batch }); }
     for (const df of st.dateien || []) {
       const data = getFile(df.pfad); if (!data) continue;
@@ -798,7 +911,7 @@ function copyUnit(batch, title) {
     (async () => { const batches = [];
       for (const { r, t } of plans) { const nb = uid(); batches.push(nb);
         for (let i = 0; i < t.length && i < cont.length; i++) { const c = cont[i], l = t[i], rec = ensureLesson(l);
-          Object.assign(rec, { topic: c.topic, plan: c.plan, exam: c.exam, links: (c.links || []).map(k => ({ ...k })), unitBatch: nb, unitTitle: title }); await put(rec);
+          Object.assign(rec, { topic: c.topic, plan: c.plan, exam: c.exam, hw: c.hw || '', links: (c.links || []).map(k => ({ ...k })), unitBatch: nb, unitTitle: title }); await put(rec);
           for (const id of c.items) { const x = R.get(id); if (!x || x.deleted || x.purged) continue;
             const n = { ...x, id: uid(), lessonId: l.id, unitBatch: nb, addedAt: Date.now() }; delete n.updatedAt;
             if (x.type === 'todo') Object.assign(n, { cls: l.cls, due: l.date, done: false });
@@ -815,7 +928,7 @@ function copyUnit(batch, title) {
 /* Einheit nachträglich ändern: Inhalte (Thema, Ablauf, Test, To-dos, Dateien) neu auf die Stunden der Klasse verteilen */
 const lessonItems = id => [...R.values()].filter(r => !r.deleted && (r.type === 'todo' || r.type === 'file' || r.type === 'planfile') && r.lessonId === id);
 function unitLessons(batch) { return [...R.values()].filter(r => r.type === 'lesson' && !r.deleted && r.unitBatch === batch).sort((a, b) => a.date.localeCompare(b.date) || a.p - b.p); }
-function unitContents(batch) { return unitLessons(batch).map(r => ({ topic: r.topic || '', plan: r.plan || '', exam: r.exam || '', links: r.links || [], items: lessonItems(r.id).map(x => x.id) })); }
+function unitContents(batch) { return unitLessons(batch).map(r => ({ topic: r.topic || '', plan: r.plan || '', exam: r.exam || '', hw: r.hw || '', links: r.links || [], items: lessonItems(r.id).map(x => x.id) })); }
 function unitSlots(batch, n) {
   const ls = unitLessons(batch); if (!ls.length) return [];
   const first = lessonFromId(ls[0].id) || ls[0], out = [];
@@ -833,11 +946,11 @@ async function relayoutUnit(batch, contents, title) {
   const old = unitLessons(batch); if (!old.length) return [];
   title = title || old[0].unitTitle || 'Einheit';
   const targets = unitSlots(batch, contents.length);
-  for (const r of old) { r.topic = ''; r.plan = ''; r.exam = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
+  for (const r of old) { r.topic = ''; r.plan = ''; r.exam = ''; r.hw = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
   for (let i = 0; i < contents.length; i++) {
     const c = contents[i], t = targets[i];
     if (!t) { for (const id of c.items) { const x = R.get(id); if (x && x.type === 'todo') { x.lessonId = ''; await put(x); } } continue; } // kein Termin mehr: To-dos bleiben ohne Stunde erhalten
-    const rec = ensureLesson(t); rec.topic = c.topic; rec.plan = c.plan; rec.exam = c.exam; rec.links = c.links || []; rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
+    const rec = ensureLesson(t); rec.topic = c.topic; rec.plan = c.plan; rec.exam = c.exam; rec.hw = c.hw || ''; rec.links = c.links || []; rec.unitBatch = batch; rec.unitTitle = title; await put(rec);
     for (const id of c.items) { const x = R.get(id); if (!x || x.deleted) continue; x.lessonId = t.id; if (x.type === 'todo') x.due = t.date; await put(x); }
   }
   return targets;
@@ -892,7 +1005,7 @@ function editUnit(batch) {
 async function removeUnit(batch, quiet) {
   for (const r of [...R.values()]) {
     if (r.deleted || r.unitBatch !== batch) continue;
-    if (r.type === 'lesson') { r.topic = ''; r.plan = ''; r.exam = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
+    if (r.type === 'lesson') { r.topic = ''; r.plan = ''; r.exam = ''; r.hw = ''; r.links = []; delete r.unitBatch; delete r.unitTitle; await put(r); }
     else { await del(r); await delBlob(r.id); }
   }
   render(); toast(quiet ? 'Einlesen rückgängig gemacht' : 'Einheit entfernt');
@@ -1002,7 +1115,7 @@ function timelineHTML(day, lessons, isToday) {
     if (!l) { if (!lessons.some(x => r > x.p && r < x.p + x.len)) h += '<div class="trow free"><div class="tm"><b>' + (r + 1) + '.</b>' + esc(S.periods[r][0]) + '</div><div>frei</div><div></div></div>'; continue; }
     const nt = todosOfLesson(l.id).filter(t => !t.done).length;
     const isNow = isToday && nm >= toMin(S.periods[l.p][0]) && nm <= toMin(S.periods[l.p + l.len - 1][1]);
-    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + '</div><div class="td">' + ((l.links || []).length ? '🔗 ' : '') + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
+    h += '<div class="trow' + (isNow ? ' now' : '') + (l.len > 1 ? ' dbl' : '') + '" data-goto="' + esc(l.id) + '" style="--c:' + esc(color(l.cls)) + '"><div class="tm"><b>' + perLabel(l) + '</b>' + esc(timeLabel(l)) + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</span> ' + (lessonStamp(l) ? '<span class="stamp">' + esc(lessonStamp(l)) + '</span> ' : '') + (isNow ? '<span class="stamp nowtag">jetzt</span> ' : '') + (l.topic ? esc(l.topic) : '<i style="color:var(--muted)">noch kein Thema</i>') + (hwCheckOf(l) ? '<span class="hwtag">HA: ' + esc(hwCheckOf(l).hw) + '</span>' : '') + (isNow ? liveHTML(l) : '') + '</div><div class="td">' + ((l.links || []).length ? '🔗 ' : '') + (l.plan || l.notes ? '▤ ' : '') + (nt ? '✓ ' + nt : '') + '</div></div>';
   }
   return h + '</div>';
 }
@@ -1020,9 +1133,10 @@ function openLesson(id) {
     (l.plan ? '<div id="lsPlanView">' + planHTML(l.plan, l) + '</div>' : '') +
     '<textarea class="t" id="lsPlan" rows="11"' + (l.plan ? ' hidden' : '') + ' placeholder="5\' **Einstieg** Bildimpuls&#10;&#10;15\' **Erarbeitung** Text S. 42&#10;Material: Buch&#10;&#10;Mit Minuten am Zeilenanfang rechnet die App die Uhrzeiten aus.">' + esc(l.plan || '') + '</textarea>' +
     plans.map(f => fl(f, true)).join('') + pickLabel('btn ghost small', '+ Datei zum Ablauf', 'lsplan', ' style="margin-top:6px"') +
+    '<label class="f" for="lsHw">Hausaufgabe</label><input class="t" id="lsHw" value="' + esc(l.hw || '') + '" placeholder="z. B. WB S. 30/1" enterkeyhint="done">' +
     '<label class="f">Links</label><div id="lsLinks">' + linksHTML(l) + '</div><button type="button" class="btn ghost small" id="lsLinkAdd" style="margin-top:6px">+ Link</button>' +
     '</div><div class="sheetcol">' +
-    '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
+    hwBox(l) + '<label class="f" for="lsNotes">Bemerkungen nach der Stunde</label><textarea class="t" id="lsNotes" rows="5" placeholder="z. B. Klasse unruhig nach Sport, Übung 3 nicht geschafft …">' + esc(l.notes || '') + '</textarea><p class="note" style="margin:4px 0 0">Bitte keine Schülernamen eintragen.</p>' +
     '<label class="f">Wichtige To-dos</label><div>' + todos.map(t => todoRow(t, { compact: true })).join('') + '</div>' +
     '<div class="addline"><input class="t" id="lsTodoIn" placeholder="To-do für diese Stunde …" enterkeyhint="done"><button class="btn" id="lsTodoAdd" aria-label="To-do hinzufügen">+</button></div>' +
     (!l.sub && toolsOfClass(l.cls).length ? '<label class="f">Tools ' + esc(cls(l.cls).name) + ' <small style="text-transform:none;letter-spacing:0">(neues Fenster)</small></label>' + toolBtns(toolsOfClass(l.cls)) : '') +
@@ -1031,9 +1145,10 @@ function openLesson(id) {
     '</div></div>' +
     '<div class="sheetfoot"><button class="btn ghost" id="lsWeek">In der Woche zeigen</button><button class="btn" id="lsDone">Fertig</button></div>';
   let dirty = false, timer = null;
-  const flush = async () => { clearTimeout(timer); if (!dirty) return; dirty = false; const rec = ensureLesson(l); rec.topic = $('#lsTopic').value.trim(); rec.plan = $('#lsPlan').value; rec.notes = $('#lsNotes').value; await put(rec); Object.assign(l, { topic: rec.topic, plan: rec.plan, notes: rec.notes }); };
+  const flush = async () => { clearTimeout(timer); if (!dirty) return; dirty = false; const rec = ensureLesson(l); rec.topic = $('#lsTopic').value.trim(); rec.plan = $('#lsPlan').value; rec.notes = $('#lsNotes').value; rec.hw = $('#lsHw').value.trim(); await put(rec); Object.assign(l, { topic: rec.topic, plan: rec.plan, notes: rec.notes, hw: rec.hw }); };
   const mark = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 700); };
-  ['#lsTopic', '#lsPlan', '#lsNotes'].forEach(s => d.querySelector(s).addEventListener('input', mark));
+  ['#lsTopic', '#lsPlan', '#lsNotes', '#lsHw'].forEach(s => d.querySelector(s).addEventListener('input', mark));
+  $('#lsHw').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
   $('#lsTopic').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
   const grow = t => { t.style.height = 'auto'; t.style.height = Math.max(t.scrollHeight + 2, t.id === 'lsPlan' ? 240 : 120) + 'px'; };
   d.querySelectorAll('textarea').forEach(t => { t.addEventListener('input', () => grow(t)); });
