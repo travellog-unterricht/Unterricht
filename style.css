@@ -520,3 +520,5 @@ dialog.timer .tmnext{font-size:clamp(16px,2.6vw,30px);color:#9aa3ae;min-height:1
 dialog.timer .tmctl{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:3vh;opacity:.75}
 dialog.timer .tmctl .btn{color:#ebe8e1;border-color:#3a4654;background:transparent}
 dialog.timer .tmclose{background:transparent!important;color:#ebe8e1!important;border:1.5px solid #5a6878!important;width:44px;height:44px;border-radius:50%;font-size:18px}
+.cfcls{display:flex;gap:4px;flex-wrap:wrap}
+.btn.clsf{border-style:dashed}
