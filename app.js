@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.28.0'
+const APP_VERSION = '1.29.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -1464,7 +1464,7 @@ function renderTools() {
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
   const cf = allRaw('clsfile').sort(cfSort);
   el.insertAdjacentHTML('beforeend', '<div class="card" style="margin-top:18px"><span class="step">Immer dabei</span><h2>📌 Klassen-Dateien</h2><p class="note" style="border:0;margin:0 0 8px;padding:0">Dateien, die wie die Tools immer bei einer Klasse stehen, zum Beispiel Wortliste, Klassenregeln oder Jahresplan. Ohne Kopien und ohne Druck-To-do, beim Aufräumen bleiben sie erhalten.</p>' +
-    cf.map(f => '<div class="fileline' + (cfShown(f) ? '' : ' cfold') + '"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '">' + esc(f.name) + '<small class="cfmeta">' + esc(cfGroup(f)) + (f.star ? ' · ★ angeheftet' : '') + (f.until ? (cfShown(f) ? ' · bis ' + fmtDay(f.until) : ' · abgelaufen seit ' + fmtDay(f.until)) : '') + '</small></span><span class="cfcls">' + (f.classes || []).map(c => '<span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>').join(' ') + '</span><button class="btn ghost small" data-cfed="' + esc(f.id) + '" aria-label="bearbeiten">✎</button></div>').join('') +
+    '<div class="cftree cfmanage">' + cfTree(cf, 'tools', f => '<div class="fileline' + (cfShown(f) ? '' : ' cfold') + '"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '">' + esc(f.name) + '<small class="cfmeta">' + [f.star ? '★ angeheftet' : '', f.until ? (cfShown(f) ? 'bis ' + fmtDay(f.until) : 'abgelaufen seit ' + fmtDay(f.until)) : ''].filter(Boolean).join(' · ') + '</small></span><span class="cfcls">' + (f.classes || []).map(c => '<span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>').join(' ') + '</span><button class="btn ghost small" data-cfed="' + esc(f.id) + '" aria-label="bearbeiten">✎</button></div>') + '</div>' +
     pickLabel('btn ghost small', '+ Klassen-Datei', 'clsfiles', ' style="margin-top:8px"') + '</div>');
   el.querySelectorAll('[data-cfed]').forEach(b => b.onclick = () => clsFileDialog(R.get(b.dataset.cfed)));
   bindPickers(el, { tools: fs => addTools(fs), clsfiles: fs => clsFileDialog(null, fs) });
@@ -1537,12 +1537,28 @@ const cfGroup = f => (f.group || '').trim() || 'Allgemein';
 const cfSort = (a, b) => (cfGroup(a) === 'Allgemein') - (cfGroup(b) === 'Allgemein') || cfGroup(a).localeCompare(cfGroup(b)) || a.name.localeCompare(b.name);
 const clsFilesOf = (c, withHidden) => allRaw('clsfile').filter(f => (f.classes || []).includes(c) && (withHidden || cfShown(f))).sort(cfSort);
 const cfBtn = f => '<button class="btn ghost small clsf" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '" title="' + esc(f.name) + '">' + (f.star ? '★ ' : '📌 ') + esc(f.name.replace(/\.[^.]+$/, '')) + (isMediaFile(f) ? ' ▶' : ' ↗') + '</button>';
-const cfGroupsHTML = list => { const gs = [...new Set(list.map(cfGroup))]; return gs.map(g => '<div class="cfgrp"><span class="cfg">' + esc(g) + '</span><div class="row toolrow">' + list.filter(f => cfGroup(f) === g).map(cfBtn).join('') + '</div></div>').join(''); };
+/* Ordneransicht (1.29): Gruppe „Unit 3/Audio“ = Ordner Unit 3 mit Unterordner Audio; offene Ordner merkt sich die App */
+const cfOpen = (() => { try { return new Set(JSON.parse(localStorage.getItem('tl-cfopen') || '[]')); } catch (e) { return new Set(); } })();
+const cfPath = f => String(f.group || '').split('/').map(x => x.trim()).filter(Boolean);
+const cfRow = f => '<div class="cfrow" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="cfn">' + (f.star ? '★ ' : '') + esc(f.name.replace(/\.[^.]+$/, '')) + '</span><span class="cfa">' + (isMediaFile(f) ? '▶' : '↗') + '</span></div>';
+function cfTree(list, scope, rowFn = cfRow) {
+  const root = { dirs: {}, files: [] };
+  for (const f of list) { let n = root; for (const p of cfPath(f)) n = n.dirs[p] = n.dirs[p] || { dirs: {}, files: [] }; n.files.push(f); }
+  const count = n => n.files.length + Object.values(n.dirs).reduce((a, d) => a + count(d), 0);
+  const draw = (n, path) => Object.keys(n.dirs).sort((a, b) => a.localeCompare(b)).map(k => { const key = scope + ':' + path + k, d = n.dirs[k];
+      return '<details class="cfdir" data-cfk="' + esc(key) + '"' + (cfOpen.has(key) ? ' open' : '') + '><summary><span class="cfico">📁</span>' + esc(k) + ' <small>(' + count(d) + ')</small></summary><div class="cfin">' + draw(d, path + k + '/') + '</div></details>'; }).join('') +
+    n.files.sort((a, b) => a.name.localeCompare(b.name)).map(rowFn).join('');
+  return draw(root, '');
+}
+const cfGroupsHTML = (list, scope = 'x') => '<div class="cftree">' + cfTree(list, scope) + '</div>';
+document.addEventListener('toggle', e => { const d = e.target; if (!d.matches || !d.matches('details.cfdir')) return; const k = d.dataset.cfk; if (d.open) cfOpen.add(k); else cfOpen.delete(k); localStorage.setItem('tl-cfopen', JSON.stringify([...cfOpen])); }, true);
 const clsFileBtns = (list, compact) => {
   if (!list.length) return '';
   const stars = list.filter(f => f.star).slice(0, 4);
-  if (!compact || (list.length <= 4 && !stars.length)) return '<div class="cflist">' + cfGroupsHTML(list) + '</div>';
-  return '<div class="cflist">' + (stars.length ? '<div class="row toolrow">' + stars.map(cfBtn).join('') + '</div>' : '') + '<details class="cfall"><summary>Alle ' + list.length + ' Klassen-Dateien</summary>' + cfGroupsHTML(list) + '</details></div>';
+  const sc = (list[0].classes || [])[0] || 'x';
+  if (!compact) return '<div class="cflist">' + (stars.length ? '<div class="row toolrow">' + stars.map(cfBtn).join('') + '</div>' : '') + cfGroupsHTML(list, sc) + '</div>';
+  if (list.length <= 4 && !stars.length && list.every(f => !cfPath(f).length)) return '<div class="cflist"><div class="row toolrow">' + list.map(cfBtn).join('') + '</div></div>';
+  return '<div class="cflist">' + (stars.length ? '<div class="row toolrow">' + stars.map(cfBtn).join('') + '</div>' : '') + '<details class="cfall cfdir" data-cfk="' + esc(sc) + ':__all"' + (cfOpen.has(sc + ':__all') ? ' open' : '') + '><summary>Alle ' + list.length + ' Klassen-Dateien</summary>' + cfGroupsHTML(list, sc) + '</details></div>';
 };
 const kitOf = c => toolsOfClass(c).length || clsFilesOf(c).length;
 const kitHTML = (c, compact) => toolBtns(toolsOfClass(c)) + clsFileBtns(clsFilesOf(c), compact);

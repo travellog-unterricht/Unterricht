@@ -533,3 +533,21 @@ dialog.timer .tmclose{background:transparent!important;color:#ebe8e1!important;b
 .cfmeta{display:block;font-size:12px;color:var(--muted)}
 .fileline.cfold{opacity:.5}
 @media (max-width:820px){.cfgrp{flex-direction:column;gap:2px}.cfgrp .cfg{width:auto}}
+/* 1.29 Ordneransicht */
+.cftree{margin-top:2px}
+.cfdir{border-left:1px dashed var(--line);margin:2px 0 2px 2px}
+.cfdir>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:8px 6px;min-height:40px;font-weight:700;font-family:var(--f-mono);font-size:14px;color:var(--ink);border-radius:4px}
+.cfdir>summary::-webkit-details-marker{display:none}
+.cfdir>summary::before{content:'›';display:inline-block;width:10px;color:var(--muted);transition:transform .15s}
+.cfdir[open]>summary::before{transform:rotate(90deg)}
+.cfdir>summary small{color:var(--muted);font-weight:400}
+.cfdir>summary:hover{background:var(--sel)}
+.cfdir .cfin{padding-left:16px}
+.cfall.cfdir{border-left:0;margin:4px 0 0}
+.cfall.cfdir>summary{font-family:var(--f-body);font-size:13px;color:var(--bus);font-weight:600;min-height:36px}
+.cfall.cfdir>.cftree{padding-left:6px}
+.cfrow{display:flex;align-items:center;gap:10px;padding:8px 6px;min-height:40px;border-bottom:1px dashed var(--line);cursor:pointer;border-radius:4px}
+.cfrow:hover{background:var(--sel)}
+.cfrow .cfn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14.5px}
+.cfrow .cfa{color:var(--bus);font-size:13px}
+.cfmanage .fileline{margin:3px 0}
