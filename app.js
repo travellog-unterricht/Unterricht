@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.27.0'
+const APP_VERSION = '1.28.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -671,7 +671,7 @@ function renderDetail(l) {
     '<label class="f">Dateien</label>' + files.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span>' + fileName(f) + fileBtns(f) + '</div>').join('') +
     pickLabel('btn ghost small', '+ Datei', 'lfile', ' style="margin-top:6px"') +
     '<label class="f">Links</label>' + linksHTML(l) + '<button class="btn ghost small" id="dLinkAdd" style="margin-top:6px">+ Link</button>' +
-    (tools.length || clsFilesOf(l.cls).length ? '<label class="f">Tools & Dateien</label><div class="row">' + tools.map(t => '<button class="btn ghost small" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>' + (l.sub ? '' : clsFileBtns(clsFilesOf(l.cls))) : '') +
+    (tools.length || clsFilesOf(l.cls).length ? '<label class="f">Tools & Dateien</label><div class="row">' + tools.map(t => '<button class="btn ghost small" data-tool="' + esc(t.id) + '">✎ ' + esc(t.name) + '</button>').join('') + '</div>' + (l.sub ? '' : clsFileBtns(clsFilesOf(l.cls), true)) : '') +
     (l.sub ? '' : pickLabel('btn ghost small', '+ 📌 Datei für ' + esc(cls(l.cls).name), 'dclsf', ' style="margin-top:6px"')) +
     (l.sub ? '' : '<label class="f">Letzte Stunde ' + esc(cls(l.cls).name) + ' ' + esc(l.subj) + '</label>' +
     prevHTML(last));
@@ -687,7 +687,7 @@ function renderDetail(l) {
   $('#dTodoAdd').onclick = addT; $('#dTodoIn').onkeydown = e => { if (e.key === 'Enter') addT(); };
   bindTodoEvents(el);
   el.querySelectorAll('[data-share]').forEach(b => b.onclick = () => shareFile(R.get(b.dataset.share)));
-  bindPickers(el, { dclsf: fs => addClsFiles(fs, [l.cls]), lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
+  bindPickers(el, { dclsf: fs => clsFileDialog(null, fs, [l.cls]), lfile: fs => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l }), unit: fs => { $('#dMenu').open = false; importUnit(fs[0], l); } });
   $('#dLinkAdd').onclick = () => addLink(l, renderWeek); bindLinks(el, l, renderWeek);
   if ($('#dUnitEdit')) $('#dUnitEdit').onclick = () => editUnit(l.unitBatch);
   if ($('#dUnitCopy')) $('#dUnitCopy').onclick = () => copyUnit(l.unitBatch, l.unitTitle || 'Einheit');
@@ -1291,7 +1291,7 @@ function openLesson(id) {
   bindPickers(d, {
     lsplan: async fs => { await flush(); await put(ensureLesson(l)); for (const file of fs) { const fid = uid(); await putBlob(fid, file); await put({ id: fid, type: 'planfile', name: file.name, mime: file.type || '', size: file.size, lessonId: l.id, addedAt: Date.now() }); } toast(fs.length === 1 ? 'Datei zum Ablauf gespeichert' : fs.length + ' Dateien gespeichert'); openLesson(id); },
     lsfile: fs => flush().then(() => addFiles(fs, { cls: l.cls, lessonId: l.id, lesson: l })),
-    lsclsf: fs => flush().then(() => addClsFiles(fs, [l.cls]))
+    lsclsf: fs => flush().then(() => clsFileDialog(null, fs, [l.cls]))
   });
   const close = () => { flush().then(() => { if (d.open) d.close(); }); };
   $('#lsClose').onclick = close; $('#lsDone').onclick = close;
@@ -1343,7 +1343,7 @@ function renderToday() {
     timelineHTML(day, lessons, isToday) + (lessons.length ? '<div class="row" style="margin-top:10px"><button class="btn ghost small" id="hSubPdf">Vertretungsblatt (PDF)</button></div>' : '') + '</div>' +
     (() => { const ev = [], lim = iso(addDays(parse(day), 13)); for (const e of allRaw('event')) if (e.date >= day && e.date <= lim) ev.push(e); ev.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99'));
       return '<div class="card"><span class="step">Kalender</span><h2>Termine</h2>' + (ev.length ? ev.map(eventRow).join('') : '<p class="note" style="border:0;margin:0">Keine Termine in den nächsten 2 Wochen.</p>') + '<button class="btn ghost small" id="hEvAdd" style="margin-top:8px">+ Termin</button></div>'; })() +
-    (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(kitOf); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools & Dateien für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + kitHTML(c) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
+    (() => { const cs = [...new Set(lessons.filter(l => !l.sub && l.status !== 'ausgefallen' && l.status !== 'verlegt').map(l => l.cls))].filter(kitOf); return cs.length ? '<div class="card"><span class="step">Werkzeug</span><h2>Tools & Dateien für ' + (isToday ? 'heute' : DAYS_LONG[(dd.getDay() + 6) % 7]) + '</h2>' + cs.map(c => '<div class="toolcls"><span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>' + kitHTML(c, true) + '</div>').join('') + '<p class="note" style="margin:6px 0 0">Öffnet sich in einem neuen Fenster.</p></div>' : ''; })() +
     (exams.length ? '<div class="card"><span class="step">Vorausschau</span><h2>Tests & Klassenarbeiten</h2>' + exams.map(l => '<div class="trow" data-goto="' + esc(l.id) + '"><div class="tm"><b>' + fmtShort(l.date) + '</b>' + DAYS[(parse(l.date).getDay() + 6) % 7] + '</div><div><span class="pill" style="--c:' + esc(color(l.cls)) + '">' + esc(cls(l.cls).name) + '</span> ' + esc(l.exam) + (l.topic ? ' · ' + esc(l.topic) : '') + '</div><div></div></div>').join('') + '</div>' : '') +
     '</div><div><div class="card"><span class="step">Stop 2</span><h2>Wichtige To-dos</h2>' + (dueTodos.map(t => todoRow(t)).join('') || emptyStamp('Nichts Dringendes ✓')) +
     '<div class="addline"><input class="t" id="hTodo" placeholder="' + (isToday ? 'To-do für heute …' : 'To-do für ' + DAYS_LONG[(dd.getDay() + 6) % 7] + ' …') + '"><button class="btn" id="hTodoAdd">+</button></div></div>' +
@@ -1462,9 +1462,9 @@ function renderTools() {
     pickLabel('tile add', '+ Tool hinzufügen<br><small>HTML-Datei auswählen oder hierher ziehen</small>', 'tools') + '</div>' +
     pickLabel('drop', 'HTML-Dateien aus dem Finder hierher ziehen oder hier tippen (mehrere auf einmal möglich)', 'tools', ' id="tDrop" style="display:block;margin-top:14px"') +
     (!tools.length ? '<p class="note">Noch keine Tools auf diesem Gerät. Tippe auf „Tool hinzufügen“ und wähle deine HTML-Generatoren aus (mehrere auf einmal möglich). Sie werden in der App gespeichert und funktionieren dann offline. Beim Abgleich wandern sie mit auf deine anderen Geräte.</p>' : '<p class="note">Ein Tool öffnet sich bildschirmfüllend, mit „‹ Zurück“ oben links. Die Tools bleiben unverändert: Verlauf, Drucken und PDF funktionieren wie gewohnt. Ein Tool kannst du auch einer Klasse zuordnen. Dann erscheint es direkt in deren Stunden.</p>');
-  const cf = allRaw('clsfile').sort((a, b) => a.name.localeCompare(b.name));
+  const cf = allRaw('clsfile').sort(cfSort);
   el.insertAdjacentHTML('beforeend', '<div class="card" style="margin-top:18px"><span class="step">Immer dabei</span><h2>📌 Klassen-Dateien</h2><p class="note" style="border:0;margin:0 0 8px;padding:0">Dateien, die wie die Tools immer bei einer Klasse stehen, zum Beispiel Wortliste, Klassenregeln oder Jahresplan. Ohne Kopien und ohne Druck-To-do, beim Aufräumen bleiben sie erhalten.</p>' +
-    cf.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '">' + esc(f.name) + '</span><span class="cfcls">' + (f.classes || []).map(c => '<span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>').join(' ') + '</span><button class="btn ghost small" data-cfed="' + esc(f.id) + '" aria-label="bearbeiten">✎</button></div>').join('') +
+    cf.map(f => '<div class="fileline' + (cfShown(f) ? '' : ' cfold') + '"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '">' + esc(f.name) + '<small class="cfmeta">' + esc(cfGroup(f)) + (f.star ? ' · ★ angeheftet' : '') + (f.until ? (cfShown(f) ? ' · bis ' + fmtDay(f.until) : ' · abgelaufen seit ' + fmtDay(f.until)) : '') + '</small></span><span class="cfcls">' + (f.classes || []).map(c => '<span class="pill" style="--c:' + esc(color(c)) + '">' + esc(cls(c).name) + '</span>').join(' ') + '</span><button class="btn ghost small" data-cfed="' + esc(f.id) + '" aria-label="bearbeiten">✎</button></div>').join('') +
     pickLabel('btn ghost small', '+ Klassen-Datei', 'clsfiles', ' style="margin-top:8px"') + '</div>');
   el.querySelectorAll('[data-cfed]').forEach(b => b.onclick = () => clsFileDialog(R.get(b.dataset.cfed)));
   bindPickers(el, { tools: fs => addTools(fs), clsfiles: fs => clsFileDialog(null, fs) });
@@ -1532,22 +1532,38 @@ function openToolWindow(t) {
 }
 const toolsOfClass = c => all('tool').filter(t => (t.classes || []).includes(c)).sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
 /* Klassen-Dateien (1.27): type 'clsfile' {name, mime, size, classes[]} – stehen wie Tools immer bei der Klasse */
-const clsFilesOf = c => allRaw('clsfile').filter(f => (f.classes || []).includes(c)).sort((a, b) => a.name.localeCompare(b.name));
-const clsFileBtns = list => list.length ? '<div class="row toolrow">' + list.map(f => '<button class="btn ghost small clsf" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '" title="' + esc(f.name) + '">📌 ' + esc(f.name.replace(/\.[^.]+$/, '')) + (isMediaFile(f) ? ' ▶' : ' ↗') + '</button>').join('') + '</div>' : '';
+const cfShown = f => !f.until || f.until >= todayIso();
+const cfGroup = f => (f.group || '').trim() || 'Allgemein';
+const cfSort = (a, b) => (cfGroup(a) === 'Allgemein') - (cfGroup(b) === 'Allgemein') || cfGroup(a).localeCompare(cfGroup(b)) || a.name.localeCompare(b.name);
+const clsFilesOf = (c, withHidden) => allRaw('clsfile').filter(f => (f.classes || []).includes(c) && (withHidden || cfShown(f))).sort(cfSort);
+const cfBtn = f => '<button class="btn ghost small clsf" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '" title="' + esc(f.name) + '">' + (f.star ? '★ ' : '📌 ') + esc(f.name.replace(/\.[^.]+$/, '')) + (isMediaFile(f) ? ' ▶' : ' ↗') + '</button>';
+const cfGroupsHTML = list => { const gs = [...new Set(list.map(cfGroup))]; return gs.map(g => '<div class="cfgrp"><span class="cfg">' + esc(g) + '</span><div class="row toolrow">' + list.filter(f => cfGroup(f) === g).map(cfBtn).join('') + '</div></div>').join(''); };
+const clsFileBtns = (list, compact) => {
+  if (!list.length) return '';
+  const stars = list.filter(f => f.star).slice(0, 4);
+  if (!compact || (list.length <= 4 && !stars.length)) return '<div class="cflist">' + cfGroupsHTML(list) + '</div>';
+  return '<div class="cflist">' + (stars.length ? '<div class="row toolrow">' + stars.map(cfBtn).join('') + '</div>' : '') + '<details class="cfall"><summary>Alle ' + list.length + ' Klassen-Dateien</summary>' + cfGroupsHTML(list) + '</details></div>';
+};
 const kitOf = c => toolsOfClass(c).length || clsFilesOf(c).length;
-const kitHTML = c => toolBtns(toolsOfClass(c)) + clsFileBtns(clsFilesOf(c));
-async function addClsFiles(fs, classes) {
-  for (const file of fs) { const id = uid(); await putBlob(id, file); await put({ id, type: 'clsfile', name: file.name, mime: file.type || mimeOf(file.name), size: file.size, classes: [...classes], addedAt: Date.now(), blobAt: Date.now() }); }
+const kitHTML = (c, compact) => toolBtns(toolsOfClass(c)) + clsFileBtns(clsFilesOf(c), compact);
+async function addClsFiles(fs, classes, extra = {}) {
+  for (const file of fs) { const id = uid(); await putBlob(id, file); await put({ id, type: 'clsfile', name: file.name, mime: file.type || mimeOf(file.name), size: file.size, classes: [...classes], addedAt: Date.now(), blobAt: Date.now(), ...extra }); }
   toast(fs.length === 1 ? '📌 Datei gespeichert für ' + classes.map(c => cls(c).name).join(', ') : fs.length + ' Dateien gespeichert'); render();
 }
-function clsFileDialog(f, files) {
-  const isNew = !f, sel = isNew ? (ui.fileCls ? [ui.fileCls] : []) : (f.classes || []);
+function clsFileDialog(f, files, preCls) {
+  const isNew = !f, sel = isNew ? (preCls || (ui.fileCls ? [ui.fileCls] : [])) : (f.classes || []), g = isNew ? {} : f;
+  const groups = [...new Set(allRaw('clsfile').map(x => (x.group || '').trim()).filter(Boolean))].sort();
   dialog('<h2>' + (isNew ? (files.length === 1 ? esc(files[0].name) : files.length + ' Klassen-Dateien') : 'Klassen-Datei bearbeiten') + '</h2>' +
     (isNew ? '' : '<label class="f">Name</label><input class="t" name="name" required value="' + esc(f.name) + '">') +
     '<label class="f">Immer anzeigen bei</label><div class="row">' + S.classes.map(c => '<label style="font-family:var(--f-mono);font-weight:700"><input type="checkbox" name="c_' + esc(c.id) + '"' + (sel.includes(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') + '</div>' +
+    '<div class="row" style="align-items:flex-start"><div style="flex:1"><label class="f">Gruppe (optional)</label><input class="t" name="group" list="cfGroups" placeholder="z. B. Unit 3, Organisation" value="' + esc(g.group || '') + '"><datalist id="cfGroups">' + groups.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist></div>' +
+    '<div style="flex:1"><label class="f">Anzeigen bis (optional)</label><input class="t" type="date" name="until" value="' + esc(g.until || '') + '"></div></div>' +
+    '<label class="chk" style="border:0"><input type="checkbox" name="star"' + (g.star ? ' checked' : '') + '><span class="tx">★ In Heute und Woche anheften <small style="color:var(--muted)">(höchstens 4 pro Klasse, die übrigen stehen unter „Alle …“)</small></span></label>' +
     (isNew ? '' : '<div class="row" style="margin-top:14px">' + pickLabel('btn ghost small', 'Datei ersetzen …', 'creplace') + '<button type="button" class="btn danger small" id="cfDel">Datei löschen</button></div>'),
     fm => { const cs = S.classes.filter(c => fm['c_' + c.id].checked).map(c => c.id); if (!cs.length) { toast('Bitte mindestens eine Klasse wählen'); return false; }
-      if (isNew) addClsFiles(files, cs); else { f.name = fm.name.value.trim() || f.name; f.classes = cs; put(f).then(render); } }, isNew ? 'Hinzufügen' : 'Speichern');
+      const extra = { group: fm.group.value.trim(), until: fm.until.value, star: fm.star.checked };
+      if (extra.star) { const full = cs.filter(c => clsFilesOf(c).filter(x => x.star && (!f || x.id !== f.id)).length >= 4); if (full.length) toast('Schon 4 angeheftet bei ' + full.map(c => cls(c).name).join(', ') + ': Diese Datei steht dort unter „Alle …“'); }
+      if (isNew) addClsFiles(files, cs, extra); else { f.name = fm.name.value.trim() || f.name; f.classes = cs; Object.assign(f, extra); put(f).then(render); } }, isNew ? 'Hinzufügen' : 'Speichern');
   if (!isNew) {
     $('#cfDel').onclick = () => { del(f).then(() => { delBlob(f.id); render(); }); $('#dlg').close(); toast('Klassen-Datei gelöscht'); };
     bindPickers($('#dlg'), { creplace: async fs => { await putBlob(f.id, fs[0]); f.mime = fs[0].type || mimeOf(fs[0].name); f.size = fs[0].size; f.blobAt = Date.now(); await put(f); $('#dlg').close(); toast('Datei ersetzt'); render(); } });

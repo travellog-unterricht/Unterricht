@@ -522,3 +522,14 @@ dialog.timer .tmctl .btn{color:#ebe8e1;border-color:#3a4654;background:transpare
 dialog.timer .tmclose{background:transparent!important;color:#ebe8e1!important;border:1.5px solid #5a6878!important;width:44px;height:44px;border-radius:50%;font-size:18px}
 .cfcls{display:flex;gap:4px;flex-wrap:wrap}
 .btn.clsf{border-style:dashed}
+/* 1.28 Klassen-Dateien gruppiert */
+.cflist{margin-top:4px}
+.cfgrp{display:flex;gap:10px;align-items:baseline;padding:4px 0;border-top:1px dashed var(--line)}
+.cfgrp:first-child{border-top:0}
+.cfgrp .cfg{flex:none;width:96px;font-family:var(--f-mono);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--bus);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfgrp .toolrow{flex:1;margin:0}
+.cfall summary{cursor:pointer;font-size:13px;color:var(--bus);font-weight:600;padding:6px 0}
+.cfall[open] summary{color:var(--muted)}
+.cfmeta{display:block;font-size:12px;color:var(--muted)}
+.fileline.cfold{opacity:.5}
+@media (max-width:820px){.cfgrp{flex-direction:column;gap:2px}.cfgrp .cfg{width:auto}}
