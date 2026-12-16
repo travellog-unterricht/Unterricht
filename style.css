@@ -551,3 +551,19 @@ dialog.timer .tmclose{background:transparent!important;color:#ebe8e1!important;b
 .cfrow .cfn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14.5px}
 .cfrow .cfa{color:var(--bus);font-size:13px}
 .cfmanage .fileline{margin:3px 0}
+
+/* 1.30 Suche in Dateien */
+.fbar{gap:10px;flex-wrap:wrap;align-items:center}
+.fsearch{flex:1 1 280px;display:flex;align-items:center;gap:6px;border:1.5px solid var(--ink);border-radius:6px;padding:0 6px 0 10px;background:var(--paper,#fff);min-height:44px}
+.fsearch:focus-within{border-color:var(--bus);box-shadow:0 0 0 3px rgba(47,107,136,.15)}
+.fsearch span{font-size:20px;color:var(--muted)}
+.fsearch input{flex:1;border:0;outline:0;background:transparent;font:inherit;font-size:16px;min-width:0;padding:8px 0}
+.fsearch input::-webkit-search-cancel-button{display:none}
+.fsearch button{border:0;background:none;font-size:16px;color:var(--muted);width:36px;height:36px;cursor:pointer}
+.fseg.off{opacity:.4}
+.fshint{font-size:12px;color:var(--muted);margin:0 0 6px}
+#v-dateien mark,#fList mark{background:#fde68a;color:inherit;border-radius:2px;padding:0 1px}
+.ftable tr.fpurged td{color:var(--muted)}
+.ftable tr.fpurged .ext{opacity:.5}
+.ftable small.fsunit{display:block;font-size:12px;color:var(--muted)}
+.fscf{font-size:15px;margin:16px 0 6px}

@@ -1,7 +1,7 @@
 /* Travel Log · Unterricht – App-Logik
    Daten liegen lokal im Gerät (IndexedDB). Abgleich zwischen Geräten über eine Sync-Datei (AirDrop / Speichern unter). */
 'use strict';
-const APP_VERSION = '1.29.0'
+const APP_VERSION = '1.30.0'
 /* Ferien und freie Tage Schuljahr 2026/27 (Stand 8.12.2026) */
 const HOL_2627 = [
   { name: 'Weihnachtsferien', from: '2026-12-23', to: '2027-01-09' },
@@ -245,7 +245,7 @@ const lessonLabel = l => fmtDay(l.date) + ', ' + perLabel(l) + ' Std · ' + cls(
 let view = 'woche', weekStart = monday(new Date()), selected = null;
 const ui = { todoCat: 'Alle', todoCls: '', hideDone: true, fileFilter: 'offen', fileCls: '' };
 function go(v) {
-  view = v; localStorage.setItem('tl-view', v);
+  if (v !== view) ui.fileQ = ''; view = v; localStorage.setItem('tl-view', v);
   document.querySelectorAll('#nav button[data-v]').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
   render(); $('#main').scrollTop = 0;
@@ -1422,36 +1422,69 @@ function openFileById(id) {
   });
 }
 function openBlob(blob, name) { const u = URL.createObjectURL(blob); const w = window.open(u, '_blank'); if (!w) { const a = document.createElement('a'); a.href = u; a.download = name || 'datei'; a.click(); } setTimeout(() => URL.revokeObjectURL(u), 60000); }
-function renderFiles() {
-  const el = $('#v-dateien');
+function hlq(t, q) {
+  t = String(t || ''); if (!q) return esc(t);
+  const lo = t.toLowerCase(); let out = '', i = 0, j;
+  while ((j = lo.indexOf(q, i)) >= 0) { out += esc(t.slice(i, j)) + '<mark>' + esc(t.slice(j, j + q.length)) + '</mark>'; i = j + q.length; }
+  return out + esc(t.slice(i));
+}
+function fileHay(f) {
+  const l = f.lessonId ? (R.get(f.lessonId) || lessonFromId(f.lessonId)) : null;
+  const d = l && l.date ? parse(l.date) : null;
+  return [f.name, f.cls ? cls(f.cls).name : '', l ? fmtDay(l.date) : '', d ? d.getDate() + '.' + (d.getMonth() + 1) + '.' + d.getFullYear() : '', d ? pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear() : '', l && l.date || '', l && l.unitTitle || '', f.unitTitle || ''].join(' \u0001 ').toLowerCase();
+}
+function fileRowHTML(f, q) {
+  const l = f.lessonId ? lessonFromId(f.lessonId) : null, lr = f.lessonId ? R.get(f.lessonId) : null, ut = (lr && lr.unitTitle) || f.unitTitle || '';
+  const nm = '<td class="nm"><span class="ext">' + esc(extOf(f.name)) + '</span> ' + hlq(f.name, q) + (q && ut && ut.toLowerCase().includes(q) ? '<small class="fsunit">Einheit: ' + hlq(ut, q) + '</small>' : '') + '</td>';
+  const clsTd = '<td>' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + hlq(cls(f.cls).name, q) + '</span>' : '–') + '</td>';
+  const lesTd = '<td>' + (l ? hlq(fmtDay(l.date) + ', ' + (l.p + 1) + '.', q) : '–') + '</td>';
+  if (f.purged) return '<tr class="fpurged">' + nm + clsTd + lesTd + '<td colspan="3"><span class="mono">entfernt</span></td></tr>';
+  return '<tr class="' + (f.distributed ? 'dist' : '') + '" data-f="' + esc(f.id) + '">' + nm + clsTd + lesTd +
+    '<td>' + (isMedia(f) ? (isVideo(f) ? 'Video' : 'Audio') : f.mode === 'airdrop' ? 'AirDrop' : '<input type="number" min="0" value="' + (+f.copies || 0) + '" data-copies aria-label="Kopien">') + '</td>' +
+    '<td>' + (isMedia(f) ? '' : '<input type="checkbox" data-distcb' + (f.distributed ? ' checked' : '') + ' style="width:21px;height:21px;accent-color:var(--bus)" aria-label="verteilt">') + '</td>' +
+    '<td class="row" style="flex-wrap:nowrap">' + (isMedia(f) ? '<button class="btn ghost small" data-play="' + esc(f.id) + '">▶ Abspielen</button>' : '<button class="btn ghost small" data-open>Ansehen</button>') + '<button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
+}
+function fillFileList() {
+  const box = $('#fList'); if (!box) return;
+  const q = (ui.fileQ || '').trim().toLowerCase();
   let list = all('file').sort((a, b) => { const la = R.get(a.lessonId), lb = R.get(b.lessonId); return ((la && la.date) || '9').localeCompare((lb && lb.date) || '9') || b.addedAt - a.addedAt; });
-  list = list.filter(f => !f.purged).filter(f => ui.fileFilter === 'alle' || isMedia(f) || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
+  if (q) list = list.filter(f => fileHay(f).includes(q)).sort((a, b) => (!!a.purged - !!b.purged) || (((R.get(b.lessonId) || {}).date || '').localeCompare((R.get(a.lessonId) || {}).date || '')));
+  else list = list.filter(f => !f.purged).filter(f => ui.fileFilter === 'alle' || isMedia(f) || (ui.fileFilter === 'offen' ? !f.distributed : f.distributed));
   if (ui.fileCls) list = list.filter(f => f.cls === ui.fileCls);
-  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + '<div class="row">' + pickLabel('btn ghost', '⇣ Einheit einlesen (ZIP)', 'unit') + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div></div>' +
-    pickLabel('drop', 'PDF, Bild, Audio oder Video hierher ziehen oder tippen, um Dateien auszuwählen', 'files', ' id="fDrop" style="display:block"') +
-    '<div class="row" style="margin-bottom:10px"><div class="seg">' + [['offen', 'Offen'], ['verteilt', 'Verteilt'], ['alle', 'Alle']].map(([k, n]) => '<button data-ff="' + k + '"' + (ui.fileFilter === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
-    clsChips(ui.fileCls, 'fcls') +
-    (list.length ? '<table class="ftable"><tr><th>Datei</th><th>Klasse</th><th>Stunde</th><th>Kopien</th><th>Erledigt</th><th></th></tr>' + list.map(f => {
-      const l = f.lessonId ? lessonFromId(f.lessonId) : null;
-      return '<tr class="' + (f.distributed ? 'dist' : '') + '" data-f="' + esc(f.id) + '"><td class="nm"><span class="ext">' + esc(extOf(f.name)) + '</span> ' + esc(f.name) + '</td><td>' + (f.cls ? '<span class="pill" style="--c:' + esc(color(f.cls)) + '">' + esc(cls(f.cls).name) + '</span>' : '–') + '</td><td>' + (l ? esc(fmtDay(l.date) + ', ' + (l.p + 1) + '.') : '–') + '</td>' +
-        '<td>' + (isMedia(f) ? (isVideo(f) ? 'Video' : 'Audio') : f.mode === 'airdrop' ? 'AirDrop' : '<input type="number" min="0" value="' + (+f.copies || 0) + '" data-copies aria-label="Kopien">') + '</td>' +
-        '<td>' + (isMedia(f) ? '' : '<input type="checkbox" data-distcb' + (f.distributed ? ' checked' : '') + ' style="width:21px;height:21px;accent-color:var(--bus)" aria-label="verteilt">') + '</td>' +
-        '<td class="row" style="flex-wrap:nowrap">' + (isMedia(f) ? '<button class="btn ghost small" data-play="' + esc(f.id) + '">▶ Abspielen</button>' : '<button class="btn ghost small" data-open>Ansehen</button>') + '<button class="btn small" data-sh>Teilen ⇪</button><button class="btn danger small" data-del aria-label="löschen">✕</button></td></tr>';
-    }).join('') + '</table>' : emptyStamp(ui.fileFilter === 'offen' ? 'Alles verteilt ✓' : 'Keine Dateien')) +
-    '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>' +
-    '<div class="card cleanup" id="fClean"><span class="step">Aufräumen</span><h2>Speicherplatz</h2><p class="note">wird berechnet …</p></div>';
-  fillCleanup();
-  bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }), unit: fs => importUnit(fs[0]) });
-  el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; render(); });
-  el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
-  el.querySelectorAll('tr[data-f]').forEach(tr => {
+  let cf = [];
+  if (q) cf = allRaw('clsfile').filter(f => (!ui.fileCls || (f.classes || []).includes(ui.fileCls)) && [f.name, f.group, ...(f.classes || []).map(c => cls(c).name)].join(' \u0001 ').toLowerCase().includes(q)).sort(cfSort);
+  const seg = $('#v-dateien .fseg'); if (seg) seg.classList.toggle('off', !!q);
+  box.innerHTML = (q ? '<p class="fshint mono">' + (list.length + cf.length) + ' Treffer für „' + esc(ui.fileQ.trim()) + '“' + (ui.fileCls ? ' in ' + esc(cls(ui.fileCls).name) : '') + ' · Offen/Verteilt gilt beim Suchen nicht</p>' : '') +
+    (list.length ? '<table class="ftable"><tr><th>Datei</th><th>Klasse</th><th>Stunde</th><th>Kopien</th><th>Erledigt</th><th></th></tr>' + list.map(f => fileRowHTML(f, q)).join('') + '</table>' : (q && cf.length ? '' : emptyStamp(q ? 'Nichts gefunden' : ui.fileFilter === 'offen' ? 'Alles verteilt ✓' : 'Keine Dateien'))) +
+    (cf.length ? '<h3 class="fscf">📌 Klassen-Dateien (' + cf.length + ')</h3><div class="cftree">' + cf.map(f => '<div class="fileline"><span class="ext">' + esc(extOf(f.name)) + '</span><span class="nm fopen" role="button" tabindex="0" ' + (isMediaFile(f) ? 'data-play' : 'data-fopen') + '="' + esc(f.id) + '">' + hlq(f.name, q) + (f.group ? '<small class="cfmeta">📁 ' + hlq(f.group.split('/').map(x => x.trim()).filter(Boolean).join(' › '), q) + '</small>' : '') + '</span><span class="cfcls">' + (f.classes || []).map(c => '<span class="pill" style="--c:' + esc(color(c)) + '">' + hlq(cls(c).name, q) + '</span>').join(' ') + '</span></div>').join('') + '</div>' : '');
+  box.querySelectorAll('tr[data-f]').forEach(tr => {
     const f = R.get(tr.dataset.f);
     const c = tr.querySelector('[data-copies]'); if (c) c.onchange = () => { f.copies = +c.value || 0; put(f); };
-    const dcb = tr.querySelector('[data-distcb]'); if (dcb) dcb.onchange = e => { f.distributed = e.target.checked; f.distAt = e.target.checked ? Date.now() : 0; put(f).then(render); };
+    const dcb = tr.querySelector('[data-distcb]'); if (dcb) dcb.onchange = e => { f.distributed = e.target.checked; f.distAt = e.target.checked ? Date.now() : 0; put(f).then(fillFileList); };
     tr.querySelector('[data-sh]').onclick = () => shareFile(f);
     const ob = tr.querySelector('[data-open]'); if (ob) ob.onclick = async () => { const b = await getBlob(f.id); b ? openBlob(b, f.name) : toast('Datei fehlt auf diesem Gerät'); };
     tr.querySelector('[data-del]').onclick = () => { del(f).then(render); toast('Datei gelöscht', () => { f.deleted = false; put(f).then(render); }); setTimeout(() => { if (R.get(f.id)?.deleted) delBlob(f.id); }, 7000); };
   });
+}
+function renderFiles() {
+  const el = $('#v-dateien');
+  el.innerHTML = '<div class="head"><div><span class="eyebrow">Gepäck</span><h1>Dateien</h1></div>' + '<div class="row">' + pickLabel('btn ghost', '⇣ Einheit einlesen (ZIP)', 'unit') + pickLabel('btn', '+ Datei hinzufügen', 'files') + '</div></div>' +
+    pickLabel('drop', 'PDF, Bild, Audio oder Video hierher ziehen oder tippen, um Dateien auszuwählen', 'files', ' id="fDrop" style="display:block"') +
+    '<div class="row fbar" style="margin-bottom:10px"><div class="fsearch"><span aria-hidden="true">⌕</span><input type="search" id="fQ" placeholder="Suchen: Name, Klasse, Datum, Einheit" autocomplete="off" enterkeyhint="search" aria-label="Dateien durchsuchen" value="' + esc(ui.fileQ || '') + '"><button type="button" id="fQx" aria-label="Suche leeren"' + (ui.fileQ ? '' : ' hidden') + '>✕</button></div>' +
+    '<div class="seg fseg">' + [['offen', 'Offen'], ['verteilt', 'Verteilt'], ['alle', 'Alle']].map(([k, n]) => '<button data-ff="' + k + '"' + (ui.fileFilter === k ? ' aria-pressed="true"' : '') + '>' + n + '</button>').join('') + '</div></div>' +
+    clsChips(ui.fileCls, 'fcls') +
+    '<div id="fList" aria-live="polite"></div>' +
+    '<p class="note">„Teilen“ öffnet das Menü mit AirDrop, Drucken und „In anderer App öffnen“. Die Kopienzahl kommt aus der Klassengröße und lässt sich ändern.</p>' +
+    '<div class="card cleanup" id="fClean"><span class="step">Aufräumen</span><h2>Speicherplatz</h2><p class="note">wird berechnet …</p></div>';
+  fillFileList();
+  fillCleanup();
+  bindPickers(el, { files: fs => addFiles(fs, { cls: ui.fileCls }), unit: fs => importUnit(fs[0]) });
+  el.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { ui.fileFilter = b.dataset.ff; if (ui.fileQ) { ui.fileQ = ''; } render(); });
+  el.querySelectorAll('[data-fcls]').forEach(b => b.onclick = () => { ui.fileCls = b.dataset.fcls; render(); });
+  const qi = $('#fQ'), qx = $('#fQx');
+  qi.oninput = () => { ui.fileQ = qi.value; qx.hidden = !qi.value; fillFileList(); };
+  qi.onkeydown = e => { if (e.key === 'Escape') { qx.click(); } else if (e.key === 'Enter') qi.blur(); };
+  qx.onclick = () => { ui.fileQ = ''; qi.value = ''; qx.hidden = true; fillFileList(); qi.focus(); };
 }
 
 /* ---------- Tools ---------- */
